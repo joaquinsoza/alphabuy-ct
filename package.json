@@ -1,0 +1,46 @@
+{
+  "name": "alpha-buy-v3",
+  "version": "1.0.0",
+  "description": "Telegram signal copy trading bot for Binance Futures",
+  "type": "module",
+  "main": "dist/index.js",
+  "packageManager": "pnpm@10.27.0",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsx watch src/index.ts",
+    "get-chat-id": "tsx src/scripts/get-chat-id.ts",
+    "export": "tsx src/scripts/export-messages.ts",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "tsx src/database/migrate.ts",
+    "db:studio": "drizzle-kit studio",
+    "test": "vitest",
+    "lint": "eslint src --ext .ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "telegram": "^2.22.2",
+    "grammy": "^1.21.1",
+    "ccxt": "^4.2.54",
+    "drizzle-orm": "^0.29.3",
+    "postgres": "^3.4.3",
+    "dotenv": "^16.4.1",
+    "zod": "^3.22.4",
+    "pino": "^8.18.0",
+    "pino-pretty": "^10.3.1",
+    "date-fns": "^3.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.16",
+    "drizzle-kit": "^0.20.13",
+    "typescript": "^5.3.3",
+    "tsx": "^4.7.0",
+    "vitest": "^1.2.2",
+    "eslint": "^8.56.0",
+    "@typescript-eslint/eslint-plugin": "^6.21.0",
+    "@typescript-eslint/parser": "^6.21.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

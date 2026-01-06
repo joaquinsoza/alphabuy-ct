@@ -1,0 +1,351 @@
+import { createLogger } from '../core/logger.js';
+import type {
+  ParsedMessage,
+  TradingSignal,
+  StopLossUpdate,
+  PositionClose,
+  PendingOrdersSummary,
+  OrderSide,
+  OrderType,
+  SignalStatus,
+  LotSize,
+} from '../core/types.js';
+
+const logger = createLogger('signal-parser');
+
+/**
+ * Signal Parser
+ *
+ * Parses raw Telegram messages into structured signal objects.
+ *
+ * Message formats (from docs):
+ * 1. Order: "Buy limit Creada/Ejecutada BTCUSD $112764.51, Sl: 73700; Lotaje: Medio"
+ * 2. SL Update: "SL BTCUSD $112880"
+ * 3. Close: "Cierre BTCUSD $114580"
+ * 4. Pending Summary: Multi-line list starting with "ORDENES PENDIENTES"
+ */
+
+// Remove emojis and extra whitespace
+function cleanMessage(text: string): string {
+  return text
+    .replace(/[\u{1F300}-\u{1F9FF}]/gu, '') // Remove emojis
+    .replace(/\s+/g, ' ')                    // Normalize whitespace
+    .trim();
+}
+
+// Extract numbers from string (handles both $93145.02 and 93145.02 formats)
+function extractPrice(str: string): number | null {
+  const match = str.match(/\$?([\d,]+\.?\d*)/);
+  if (!match?.[1]) return null;
+  return parseFloat(match[1].replace(/,/g, ''));
+}
+
+// Parse lot size from Spanish
+function parseLotSize(str: string): LotSize | undefined {
+  const lower = str.toLowerCase();
+  if (lower.includes('bajo')) return 'bajo';
+  if (lower.includes('medio')) return 'medio';
+  if (lower.includes('alto')) return 'alto';
+  return undefined;
+}
+
+// Parse order side
+function parseOrderSide(str: string): OrderSide | null {
+  const lower = str.toLowerCase();
+  if (lower.includes('buy')) return 'buy';
+  if (lower.includes('sell')) return 'sell';
+  return null;
+}
+
+// Parse order type
+function parseOrderType(str: string): OrderType {
+  const lower = str.toLowerCase();
+  if (lower.includes('market')) return 'market';
+  return 'limit'; // Default to limit
+}
+
+// Parse signal status
+function parseSignalStatus(str: string): SignalStatus | null {
+  const lower = str.toLowerCase();
+  if (lower.includes('creada')) return 'created';
+  if (lower.includes('ejecutada')) return 'executed';
+  return null;
+}
+
+// Parse instrument (BTCUSD, ETHUSD, TSLA, etc.)
+function parseInstrument(str: string): string | null {
+  // Match common patterns: BTCUSD, ETHUSD, TSLA, etc.
+  const match = str.match(/\b([A-Z]{2,10}(?:USD)?)\b/);
+  return match?.[1] ?? null;
+}
+
+// Parse multiple stop loss levels
+function parseStopLossLevels(str: string): number[] {
+  // Match "Sl: 64800, 73700, 79000" or "SL: 73700"
+  const slMatch = str.match(/[Ss][Ll]:\s*([\d,.\s]+)/);
+  if (!slMatch?.[1]) return [];
+
+  const levels = slMatch[1]
+    .split(/[,;]/)
+    .map((s) => parseFloat(s.replace(/\s/g, '')))
+    .filter((n) => !isNaN(n) && n > 0);
+
+  return levels;
+}
+
+// Parse take profit if present
+function parseTakeProfit(str: string): number | undefined {
+  const tpMatch = str.match(/[Tt][Pp]:\s*\$?([\d,]+\.?\d*)/);
+  if (!tpMatch?.[1]) return undefined;
+  return parseFloat(tpMatch[1].replace(/,/g, ''));
+}
+
+/**
+ * Parse a trading signal (CREADA or EJECUTADA)
+ * Format: "Buy limit Creada BTCUSD $112764.51, Sl: 73700; Lotaje: Medio"
+ */
+function parseTradingSignal(
+  text: string,
+  timestamp: Date,
+  messageId: number
+): TradingSignal | null {
+  const cleaned = cleanMessage(text);
+
+  const side = parseOrderSide(cleaned);
+  const status = parseSignalStatus(cleaned);
+  const instrument = parseInstrument(cleaned);
+
+  if (!side || !status || !instrument) {
+    return null;
+  }
+
+  // Extract entry price - look for $ followed by number
+  const priceMatch = cleaned.match(/\$\s*([\d,]+\.?\d*)/);
+  const price = priceMatch ? parseFloat(priceMatch[1].replace(/,/g, '')) : null;
+
+  if (!price) {
+    logger.warn({ text: cleaned }, 'Could not extract price from signal');
+    return null;
+  }
+
+  const stopLossLevels = parseStopLossLevels(cleaned);
+  const takeProfit = parseTakeProfit(cleaned);
+  const lotSize = parseLotSize(cleaned);
+  const orderType = parseOrderType(cleaned);
+
+  return {
+    type: 'order',
+    status,
+    side,
+    orderType,
+    instrument,
+    price,
+    stopLossLevels,
+    takeProfit,
+    lotSize,
+    rawMessage: text,
+    timestamp,
+    messageId,
+  };
+}
+
+/**
+ * Parse stop loss update
+ * Format: "SL BTCUSD $112880"
+ */
+function parseStopLossUpdate(
+  text: string,
+  timestamp: Date,
+  messageId: number
+): StopLossUpdate | null {
+  const cleaned = cleanMessage(text);
+
+  // Check if it starts with "SL " (not part of a larger message)
+  if (!cleaned.match(/^SL\s+[A-Z]/i)) {
+    return null;
+  }
+
+  const instrument = parseInstrument(cleaned);
+  const newStopLoss = extractPrice(cleaned);
+
+  if (!instrument || !newStopLoss) {
+    return null;
+  }
+
+  return {
+    type: 'sl_update',
+    instrument,
+    newStopLoss,
+    rawMessage: text,
+    timestamp,
+    messageId,
+  };
+}
+
+/**
+ * Parse position close
+ * Format: "Cierre BTCUSD $114580"
+ */
+function parsePositionClose(
+  text: string,
+  timestamp: Date,
+  messageId: number
+): PositionClose | null {
+  const cleaned = cleanMessage(text);
+
+  if (!cleaned.toLowerCase().includes('cierre')) {
+    return null;
+  }
+
+  const instrument = parseInstrument(cleaned);
+  const closePrice = extractPrice(cleaned);
+
+  if (!instrument || !closePrice) {
+    return null;
+  }
+
+  return {
+    type: 'close',
+    instrument,
+    closePrice,
+    rawMessage: text,
+    timestamp,
+    messageId,
+  };
+}
+
+/**
+ * Parse pending orders summary
+ * Format: Multi-line starting with "ORDENES PENDIENTES"
+ */
+function parsePendingOrdersSummary(
+  text: string,
+  timestamp: Date,
+  messageId: number
+): PendingOrdersSummary | null {
+  if (!text.toUpperCase().includes('ORDENES PENDIENTES')) {
+    return null;
+  }
+
+  const lines = text.split('\n').filter((line) => line.trim());
+  const orders: PendingOrdersSummary['orders'] = [];
+
+  for (const line of lines) {
+    // Skip the header line
+    if (line.toUpperCase().includes('ORDENES PENDIENTES')) continue;
+
+    const side = parseOrderSide(line);
+    const instrument = parseInstrument(line);
+
+    if (!side || !instrument) continue;
+
+    // Extract price - number before "SL:"
+    const priceMatch = line.match(/([A-Z]+)\s+([\d.]+)\s+SL:/i);
+    const price = priceMatch ? parseFloat(priceMatch[2]) : null;
+
+    // Extract SL
+    const slMatch = line.match(/SL:\s*([\d.]+)/i);
+    const stopLoss = slMatch ? parseFloat(slMatch[1]) : null;
+
+    if (price && stopLoss) {
+      orders.push({
+        side,
+        orderType: 'limit',
+        instrument,
+        price,
+        stopLoss,
+      });
+    }
+  }
+
+  if (orders.length === 0) {
+    return null;
+  }
+
+  return {
+    type: 'pending_summary',
+    orders,
+    rawMessage: text,
+    timestamp,
+    messageId,
+  };
+}
+
+/**
+ * Main parser function - attempts to parse message into known types
+ */
+export function parseMessage(
+  text: string,
+  timestamp: Date,
+  messageId: number
+): ParsedMessage {
+  // Try each parser in order of specificity
+
+  // 1. Check for pending orders summary (multi-line)
+  const pendingSummary = parsePendingOrdersSummary(text, timestamp, messageId);
+  if (pendingSummary) {
+    logger.debug({ type: 'pending_summary', count: pendingSummary.orders.length }, 'Parsed pending summary');
+    return pendingSummary;
+  }
+
+  // 2. Check for position close
+  const close = parsePositionClose(text, timestamp, messageId);
+  if (close) {
+    logger.debug({ type: 'close', instrument: close.instrument }, 'Parsed close');
+    return close;
+  }
+
+  // 3. Check for SL update (before trading signal to avoid false matches)
+  const slUpdate = parseStopLossUpdate(text, timestamp, messageId);
+  if (slUpdate) {
+    logger.debug({ type: 'sl_update', instrument: slUpdate.instrument }, 'Parsed SL update');
+    return slUpdate;
+  }
+
+  // 4. Check for trading signal (CREADA/EJECUTADA)
+  const signal = parseTradingSignal(text, timestamp, messageId);
+  if (signal) {
+    logger.debug(
+      { type: 'order', status: signal.status, instrument: signal.instrument },
+      'Parsed trading signal'
+    );
+    return signal;
+  }
+
+  // Unknown message type
+  logger.debug({ text: text.substring(0, 100) }, 'Unknown message type');
+  return {
+    type: 'unknown',
+    rawMessage: text,
+    timestamp,
+    messageId,
+  };
+}
+
+/**
+ * Check if a parsed message is actionable (requires bot action)
+ */
+export function isActionableMessage(parsed: ParsedMessage): boolean {
+  return parsed.type !== 'unknown';
+}
+
+/**
+ * Map instrument from signal format to exchange format
+ * BTCUSD -> BTCUSDT (for Binance)
+ */
+export function mapInstrumentToSymbol(
+  instrument: string,
+  exchange: 'binance' | 'bybit' = 'binance'
+): string {
+  // Remove USD suffix and add USDT for perpetuals
+  const base = instrument.replace(/USD$/, '');
+
+  switch (exchange) {
+    case 'binance':
+      return `${base}USDT`;
+    case 'bybit':
+      return `${base}USDT`;
+    default:
+      return `${base}USDT`;
+  }
+}

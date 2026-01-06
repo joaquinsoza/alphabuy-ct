@@ -1,0 +1,329 @@
+import { Bot } from 'grammy';
+import { createLogger } from '../core/logger.js';
+import type {
+  Notification,
+  NotificationType,
+  TradingSignal,
+  OrderResult,
+  Position,
+  TrackedPosition,
+} from '../core/types.js';
+
+const logger = createLogger('telegram-notifier');
+
+/**
+ * Telegram Notifier Bot
+ *
+ * Sends notifications to the user via a Telegram bot.
+ * Uses grammy library for bot API.
+ */
+export class TelegramNotifier {
+  private bot: Bot;
+  private chatId: string;
+  private enabled = true;
+
+  constructor(botToken: string, chatId: string) {
+    this.bot = new Bot(botToken);
+    this.chatId = chatId;
+  }
+
+  /**
+   * Start the bot (required for sending messages)
+   * @param listenForChatId - If true, logs incoming chat IDs (for setup)
+   */
+  async start(listenForChatId = false): Promise<void> {
+    try {
+      const me = await this.bot.api.getMe();
+      logger.info({ botUsername: me.username }, 'Notifier bot started');
+
+      if (listenForChatId) {
+        logger.info('Chat ID detection mode enabled. Send a message to the bot to see your chat ID.');
+
+        this.bot.on('message', (ctx) => {
+          const chatId = ctx.chat.id;
+          const username = ctx.from?.username ?? 'unknown';
+          const firstName = ctx.from?.first_name ?? 'unknown';
+
+          logger.info({
+            chatId,
+            username,
+            firstName,
+          }, '>>> YOUR CHAT ID - Copy this to your .env file <<<');
+
+          ctx.reply(`Your chat ID is: <code>${chatId}</code>\n\nCopy this to your .env file as TELEGRAM_CHAT_ID`, {
+            parse_mode: 'HTML',
+          });
+        });
+
+        // Start polling for messages
+        this.bot.start();
+      }
+    } catch (error) {
+      logger.error({ error }, 'Failed to start notifier bot');
+      throw error;
+    }
+  }
+
+  /**
+   * Stop the bot polling
+   */
+  stop(): void {
+    this.bot.stop();
+  }
+
+  /**
+   * Enable/disable notifications
+   */
+  setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    logger.info({ enabled }, 'Notifications enabled state changed');
+  }
+
+  /**
+   * Send a raw message
+   */
+  async send(message: string, parseMode: 'HTML' | 'Markdown' = 'HTML'): Promise<void> {
+    if (!this.enabled) {
+      logger.debug('Notifications disabled, skipping');
+      return;
+    }
+
+    try {
+      await this.bot.api.sendMessage(this.chatId, message, {
+        parse_mode: parseMode,
+      });
+      logger.debug({ length: message.length }, 'Notification sent');
+    } catch (error) {
+      logger.error({ error }, 'Failed to send notification');
+    }
+  }
+
+  /**
+   * Send a structured notification
+   */
+  async notify(notification: Notification): Promise<void> {
+    const message = this.formatNotification(notification);
+    await this.send(message);
+  }
+
+  // ============================================================================
+  // Pre-built Notification Methods
+  // ============================================================================
+
+  /**
+   * Notify when a new signal is received
+   */
+  async signalReceived(signal: TradingSignal): Promise<void> {
+    const slText = signal.stopLossLevels.length > 0
+      ? signal.stopLossLevels.join(', ')
+      : 'N/A';
+
+    const message = `
+<b>📨 New Signal Received</b>
+
+<b>Type:</b> ${signal.side.toUpperCase()} ${signal.orderType.toUpperCase()}
+<b>Status:</b> ${signal.status === 'created' ? '🟡 PENDING' : '🟢 EXECUTED'}
+<b>Instrument:</b> ${signal.instrument}
+<b>Price:</b> $${signal.price.toLocaleString()}
+<b>Stop Loss:</b> $${slText}
+${signal.takeProfit ? `<b>Take Profit:</b> $${signal.takeProfit.toLocaleString()}` : ''}
+${signal.lotSize ? `<b>Lot Size:</b> ${signal.lotSize.toUpperCase()}` : ''}
+
+<i>Processing signal...</i>
+`.trim();
+
+    await this.send(message);
+  }
+
+  /**
+   * Notify when an order is placed
+   */
+  async orderPlaced(order: OrderResult, riskInfo?: {
+    marginUsed: number;
+    riskPercent: number;
+    leverage: number;
+  }): Promise<void> {
+    const message = `
+<b>✅ Order Placed</b>
+
+<b>Order ID:</b> <code>${order.orderId}</code>
+<b>Symbol:</b> ${order.symbol}
+<b>Side:</b> ${order.side.toUpperCase()}
+<b>Type:</b> ${order.type.toUpperCase()}
+<b>Price:</b> $${order.price.toLocaleString()}
+<b>Quantity:</b> ${order.quantity}
+${riskInfo ? `
+<b>Margin Used:</b> $${riskInfo.marginUsed.toFixed(2)}
+<b>Risk:</b> ${riskInfo.riskPercent.toFixed(2)}%
+<b>Leverage:</b> ${riskInfo.leverage}x` : ''}
+`.trim();
+
+    await this.send(message);
+  }
+
+  /**
+   * Notify when an order is filled
+   */
+  async orderFilled(order: OrderResult): Promise<void> {
+    const message = `
+<b>🎯 Order Filled!</b>
+
+<b>Symbol:</b> ${order.symbol}
+<b>Side:</b> ${order.side.toUpperCase()}
+<b>Fill Price:</b> $${(order.avgFillPrice ?? order.price).toLocaleString()}
+<b>Quantity:</b> ${order.filledQuantity}
+
+<i>Position is now active!</i>
+`.trim();
+
+    await this.send(message);
+  }
+
+  /**
+   * Notify when stop loss is updated
+   */
+  async stopLossUpdated(
+    symbol: string,
+    oldSl: number,
+    newSl: number,
+    inProfit: boolean
+  ): Promise<void> {
+    const emoji = inProfit ? '🚀' : '⚠️';
+    const profitText = inProfit ? '(In Profit - Safe!)' : '(Still at Risk)';
+
+    const message = `
+<b>${emoji} Stop Loss Updated</b>
+
+<b>Symbol:</b> ${symbol}
+<b>Old SL:</b> $${oldSl.toLocaleString()}
+<b>New SL:</b> $${newSl.toLocaleString()}
+${profitText}
+`.trim();
+
+    await this.send(message);
+  }
+
+  /**
+   * Notify when a position is closed
+   */
+  async positionClosed(
+    position: TrackedPosition,
+    closePrice: number,
+    pnl: number
+  ): Promise<void> {
+    const emoji = pnl >= 0 ? '💰' : '📉';
+    const pnlText = pnl >= 0 ? `+$${pnl.toFixed(2)}` : `-$${Math.abs(pnl).toFixed(2)}`;
+
+    const message = `
+<b>${emoji} Position Closed</b>
+
+<b>Symbol:</b> ${position.symbol}
+<b>Side:</b> ${position.side.toUpperCase()}
+<b>Entry:</b> $${position.entryPrice.toLocaleString()}
+<b>Exit:</b> $${closePrice.toLocaleString()}
+<b>P&L:</b> <b>${pnlText}</b>
+`.trim();
+
+    await this.send(message);
+  }
+
+  /**
+   * Notify on error
+   */
+  async error(title: string, error: Error | string, context?: Record<string, unknown>): Promise<void> {
+    const errorMsg = error instanceof Error ? error.message : error;
+    const contextText = context
+      ? `\n<pre>${JSON.stringify(context, null, 2)}</pre>`
+      : '';
+
+    const message = `
+<b>❌ Error: ${title}</b>
+
+${errorMsg}
+${contextText}
+`.trim();
+
+    await this.send(message);
+  }
+
+  /**
+   * Send daily summary
+   */
+  async dailySummary(stats: {
+    totalTrades: number;
+    winningTrades: number;
+    losingTrades: number;
+    totalPnl: number;
+    openPositions: number;
+    accountBalance: number;
+  }): Promise<void> {
+    const winRate = stats.totalTrades > 0
+      ? ((stats.winningTrades / stats.totalTrades) * 100).toFixed(1)
+      : '0.0';
+
+    const pnlEmoji = stats.totalPnl >= 0 ? '💰' : '📉';
+    const pnlText = stats.totalPnl >= 0
+      ? `+$${stats.totalPnl.toFixed(2)}`
+      : `-$${Math.abs(stats.totalPnl).toFixed(2)}`;
+
+    const message = `
+<b>📊 Daily Summary</b>
+
+<b>Trades Today:</b> ${stats.totalTrades}
+<b>Wins:</b> ${stats.winningTrades} | <b>Losses:</b> ${stats.losingTrades}
+<b>Win Rate:</b> ${winRate}%
+
+${pnlEmoji} <b>Total P&L:</b> ${pnlText}
+
+<b>Open Positions:</b> ${stats.openPositions}
+<b>Account Balance:</b> $${stats.accountBalance.toFixed(2)}
+`.trim();
+
+    await this.send(message);
+  }
+
+  /**
+   * Send startup message
+   */
+  async botStarted(): Promise<void> {
+    const message = `
+<b>🤖 AlphaBuy Bot Started</b>
+
+Bot is now monitoring the VIP Trading channel.
+All signals will be processed automatically.
+
+<i>Use /status for current positions</i>
+`.trim();
+
+    await this.send(message);
+  }
+
+  // ============================================================================
+  // Private Helpers
+  // ============================================================================
+
+  private formatNotification(notification: Notification): string {
+    const icons: Record<NotificationType, string> = {
+      signal_received: '📨',
+      order_placed: '✅',
+      order_filled: '🎯',
+      sl_updated: '🚀',
+      position_closed: '💰',
+      error: '❌',
+      daily_summary: '📊',
+    };
+
+    const icon = icons[notification.type] ?? '📌';
+    return `<b>${icon} ${notification.title}</b>\n\n${notification.message}`;
+  }
+}
+
+/**
+ * Create notifier instance
+ */
+export function createTelegramNotifier(
+  botToken: string,
+  chatId: string
+): TelegramNotifier {
+  return new TelegramNotifier(botToken, chatId);
+}
