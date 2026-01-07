@@ -137,21 +137,51 @@ export class TelegramListener {
     let channelEntity;
     try {
       channelEntity = await this.client.getEntity(this.channelId);
-      logger.info({ channelId: this.channelId }, 'Resolved channel entity');
+      logger.info(
+        {
+          channelId: this.channelId,
+          entityId: channelEntity.id?.toString(),
+          entityClassName: channelEntity.className,
+        },
+        'Resolved channel entity'
+      );
     } catch (error) {
       logger.error({ channelId: this.channelId, error }, 'Failed to resolve channel');
       throw error;
     }
 
-    // Add message handler - use the channel ID, not the entity object
+    // Use the numeric ID from the resolved entity for better matching
+    const numericId = channelEntity.id;
+
+    // DEBUG: Add a catch-all handler first to verify we receive ANY messages
     this.client.addEventHandler(
       async (event: NewMessageEvent) => {
-        await this.handleNewMessage(event);
+        const chatId = event.chatId?.toString();
+        logger.debug(
+          {
+            chatId,
+            numericId: numericId?.toString(),
+            matches: chatId === numericId?.toString(),
+          },
+          'DEBUG: Received message from chat'
+        );
       },
-      new NewMessage({ chats: [this.channelId] })
+      new NewMessage({})
     );
 
-    logger.info({ channelId: this.channelId }, 'Started listening for messages');
+    // Add message handler with the resolved entity ID
+    this.client.addEventHandler(
+      async (event: NewMessageEvent) => {
+        logger.debug('Event handler triggered for target channel');
+        await this.handleNewMessage(event);
+      },
+      new NewMessage({ chats: [numericId] })
+    );
+
+    logger.info(
+      { channelId: this.channelId, numericId: numericId?.toString() },
+      'Started listening for messages'
+    );
   }
 
   private async handleNewMessage(event: NewMessageEvent): Promise<void> {
