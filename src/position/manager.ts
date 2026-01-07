@@ -841,8 +841,35 @@ export class PositionManager {
 
       // If SL/TP not set on exchange, try to place them
       if (!exchangePos.stopLoss) {
-        logger.info({ symbol: exchangePos.symbol, stopLoss }, 'Placing default SL for orphan position');
-        await this.exchange.placeStopLossOrder(exchangePos.symbol, stopLoss);
+        logger.info({
+          symbol: exchangePos.symbol,
+          stopLoss,
+          entryPrice: exchangePos.entryPrice,
+          side: orderSide,
+          note: 'SYNC: Attempting to place default SL for orphan position',
+        }, '>>> SYNC: Placing default SL for orphan position');
+
+        try {
+          const slUpdated = await this.exchange.updateStopLoss(exchangePos.symbol, stopLoss);
+          if (slUpdated) {
+            logger.info({ symbol: exchangePos.symbol, stopLoss }, '>>> SYNC: Default SL set successfully');
+          } else {
+            logger.warn({ symbol: exchangePos.symbol, stopLoss }, '>>> SYNC: updateStopLoss returned false');
+          }
+        } catch (slError) {
+          logger.error({
+            symbol: exchangePos.symbol,
+            stopLoss,
+            entryPrice: exchangePos.entryPrice,
+            error: slError,
+            errorMessage: slError instanceof Error ? slError.message : String(slError),
+          }, '>>> SYNC: Failed to set default SL - continuing without SL');
+        }
+      } else {
+        logger.info({
+          symbol: exchangePos.symbol,
+          existingStopLoss: exchangePos.stopLoss,
+        }, '>>> SYNC: Position already has SL on exchange, skipping');
       }
     } catch (error) {
       logger.error({ error, exchangePos }, 'Failed to create orphan position entry');

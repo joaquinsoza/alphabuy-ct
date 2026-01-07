@@ -386,16 +386,43 @@ export class BinanceExchange implements IExchange {
         return false;
       }
 
-      // Cancel ALL orders for this symbol (including conditional SL/TP)
-      // This is necessary because fetchOpenOrders doesn't return STOP_MARKET orders
-      await this.client.cancelAllOrders(symbol);
-      logger.debug({ symbol }, 'Cancelled all existing orders');
+      // Get current price for validation
+      const currentPrice = await this.getCurrentPrice(symbol);
 
       // Round stop price to exchange precision
       const roundedStopPrice = parseFloat(this.client.priceToPrecision(symbol, stopLoss));
       const closeSide = position.side === 'long' ? 'sell' : 'buy';
 
-      // Place new stop loss as STOP_MARKET with reduceOnly
+      // Validate: For LONG, SL must be BELOW current price. For SHORT, SL must be ABOVE.
+      const isValidSL = position.side === 'long'
+        ? roundedStopPrice < currentPrice
+        : roundedStopPrice > currentPrice;
+
+      logger.info({
+        symbol,
+        newStopLoss: roundedStopPrice,
+        currentPrice,
+        positionSide: position.side,
+        closeSide,
+        isValidSL,
+        quantity: position.quantity,
+      }, 'Attempting to update stop loss');
+
+      if (!isValidSL) {
+        logger.error({
+          symbol,
+          stopLoss: roundedStopPrice,
+          currentPrice,
+          positionSide: position.side,
+        }, 'Invalid SL: For LONG, SL must be below current price. For SHORT, SL must be above.');
+        return false;
+      }
+
+      // NOTE: We don't cancel existing orders here because cancelAllOrders would
+      // also cancel pending limit orders for this symbol. Multiple STOP_MARKET
+      // orders are allowed - old ones become invalid when position closes.
+
+      // Place new stop loss as STOP_MARKET (closePosition implies reduceOnly)
       await this.client.createOrder(
         symbol,
         'STOP_MARKET',
@@ -404,15 +431,22 @@ export class BinanceExchange implements IExchange {
         undefined,
         {
           stopPrice: roundedStopPrice,
-          reduceOnly: true,
           closePosition: true,
         }
       );
 
       logger.info({ symbol, stopLoss: roundedStopPrice, side: closeSide }, 'Stop loss updated');
       return true;
-    } catch (error) {
-      logger.error({ symbol, stopLoss, error }, 'Failed to update stop loss');
+    } catch (error: unknown) {
+      // Extract detailed error info from CCXT
+      const ccxtError = error as { message?: string; name?: string; info?: unknown };
+      logger.error({
+        symbol,
+        stopLoss,
+        errorName: ccxtError.name,
+        errorMessage: ccxtError.message,
+        errorInfo: ccxtError.info,
+      }, 'Failed to update stop loss');
       return false;
     }
   }
@@ -463,6 +497,37 @@ export class BinanceExchange implements IExchange {
       const roundedStopPrice = parseFloat(this.client.priceToPrecision(symbol, stopPrice));
       const closeSide = position.side === 'long' ? 'sell' : 'buy';
 
+      // Get current price for validation logging
+      const currentPrice = await this.getCurrentPrice(symbol);
+
+      // Validate SL price: LONG needs SL below current, SHORT needs SL above current
+      const isValidSL = position.side === 'long'
+        ? roundedStopPrice < currentPrice
+        : roundedStopPrice > currentPrice;
+
+      logger.info({
+        symbol,
+        stopPrice: roundedStopPrice,
+        currentPrice,
+        positionSide: position.side,
+        closeSide,
+        quantity: position.quantity,
+        isValidSL,
+      }, 'Attempting to place STOP_MARKET order');
+
+      if (!isValidSL) {
+        logger.error({
+          symbol,
+          stopPrice: roundedStopPrice,
+          currentPrice,
+          positionSide: position.side,
+          reason: position.side === 'long'
+            ? `LONG position requires SL (${roundedStopPrice}) < current price (${currentPrice})`
+            : `SHORT position requires SL (${roundedStopPrice}) > current price (${currentPrice})`,
+        }, 'Invalid stop loss price - would trigger immediately');
+        return false;
+      }
+
       await this.client.createOrder(
         symbol,
         'STOP_MARKET',
@@ -478,8 +543,16 @@ export class BinanceExchange implements IExchange {
 
       logger.info({ symbol, stopPrice: roundedStopPrice, side: closeSide }, 'Stop loss order placed');
       return true;
-    } catch (error) {
-      logger.error({ symbol, stopPrice, error }, 'Failed to place stop loss order');
+    } catch (error: unknown) {
+      // Extract detailed error info from CCXT
+      const ccxtError = error as { message?: string; name?: string; info?: unknown };
+      logger.error({
+        symbol,
+        stopPrice,
+        errorName: ccxtError.name,
+        errorMessage: ccxtError.message,
+        errorInfo: ccxtError.info,
+      }, 'Failed to place stop loss order');
       return false;
     }
   }
