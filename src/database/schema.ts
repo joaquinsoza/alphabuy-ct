@@ -67,28 +67,6 @@ export const messages = pgTable(
   ]
 );
 
-// Trades table
-export const trades = pgTable(
-  'trades',
-  {
-    id: uuid('id').primaryKey().defaultRandom(),
-    positionId: uuid('position_id')
-      .notNull()
-      .references(() => positions.id),
-    orderId: text('order_id').notNull(),
-    symbol: text('symbol').notNull(),
-    side: orderSideEnum('side').notNull(),
-    type: text('type').notNull(),
-    price: real('price').notNull(),
-    quantity: real('quantity').notNull(),
-    executedAt: timestamp('executed_at', { withTimezone: true }).notNull(),
-    fees: real('fees'),
-  },
-  (table) => [
-    index('trades_position_idx').on(table.positionId),
-  ]
-);
-
 // Daily stats table
 export const dailyStats = pgTable('daily_stats', {
   date: text('date').primaryKey(),
@@ -105,6 +83,4 @@ export type Position = typeof positions.$inferSelect;
 export type NewPosition = typeof positions.$inferInsert;
 export type Message = typeof messages.$inferSelect;
 export type NewMessage = typeof messages.$inferInsert;
-export type Trade = typeof trades.$inferSelect;
-export type NewTrade = typeof trades.$inferInsert;
 export type DailyStat = typeof dailyStats.$inferSelect;

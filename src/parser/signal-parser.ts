@@ -72,8 +72,9 @@ function parseSignalStatus(str: string): SignalStatus | null {
   const lower = str.toLowerCase();
   if (lower.includes('creada')) return 'created';
   if (lower.includes('ejecutada')) return 'executed';
-  // For signals without explicit status (like "Compra TSLA $437"), treat as executed
-  if (lower.includes('compra') || lower.includes('venta')) return 'executed';
+  // For signals without explicit status (like "Compra TSLA $437"), treat as direct entry
+  // These are immediate buy/sell signals that don't have a prior CREADA
+  if (lower.includes('compra') || lower.includes('venta')) return 'direct';
   return null;
 }
 
@@ -141,7 +142,7 @@ function parseTradingSignal(
   // Pattern: BTCUSD $93818.56, Sl: or BTCUSD $93818.56 Sl:
   const pricePattern = new RegExp(`${instrument}\\s*\\$?\\s*([\\d,]+\\.?\\d*)`, 'i');
   const priceMatch = cleaned.match(pricePattern);
-  const price = priceMatch ? parseFloat(priceMatch[1].replace(/,/g, '')) : null;
+  const price = priceMatch?.[1] ? parseFloat(priceMatch[1].replace(/,/g, '')) : null;
 
   if (!price) {
     logger.warn({ text: cleaned }, 'Could not extract price from signal');
@@ -269,11 +270,11 @@ function parsePendingOrdersSummary(
 
     // Extract price - number before "SL:"
     const priceMatch = line.match(/([A-Z]+)\s+([\d.]+)\s+SL:/i);
-    const price = priceMatch ? parseFloat(priceMatch[2]) : null;
+    const price = priceMatch?.[2] ? parseFloat(priceMatch[2]) : null;
 
     // Extract SL
     const slMatch = line.match(/SL:\s*([\d.]+)/i);
-    const stopLoss = slMatch ? parseFloat(slMatch[1]) : null;
+    const stopLoss = slMatch?.[1] ? parseFloat(slMatch[1]) : null;
 
     if (price && stopLoss) {
       orders.push({
@@ -359,21 +360,22 @@ export function isActionableMessage(parsed: ParsedMessage): boolean {
 
 /**
  * Map instrument from signal format to exchange format
- * BTCUSD -> BTCUSDT (for Binance)
+ * BTCUSD -> BTC/USDT:USDT (CCXT unified format for Binance linear perpetuals)
  */
 export function mapInstrumentToSymbol(
   instrument: string,
   exchange: 'binance' | 'bybit' = 'binance'
 ): string {
-  // Remove USD suffix and add USDT for perpetuals
+  // Remove USD suffix to get base asset (e.g., BTCUSD -> BTC)
   const base = instrument.replace(/USD$/, '');
 
   switch (exchange) {
     case 'binance':
-      return `${base}USDT`;
+      // CCXT unified format for linear perpetuals: BASE/USDT:USDT
+      return `${base}/USDT:USDT`;
     case 'bybit':
-      return `${base}USDT`;
+      return `${base}/USDT:USDT`;
     default:
-      return `${base}USDT`;
+      return `${base}/USDT:USDT`;
   }
 }

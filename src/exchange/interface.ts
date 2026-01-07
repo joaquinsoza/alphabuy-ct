@@ -98,14 +98,24 @@ export interface IExchange {
   closePosition(symbol: string, quantity?: number): Promise<OrderResult>;
 
   /**
-   * Update stop loss for a position
+   * Update stop loss for a position (cancels existing, places new)
    */
   updateStopLoss(symbol: string, stopLoss: number): Promise<boolean>;
 
   /**
-   * Update take profit for a position
+   * Update take profit for a position (cancels existing, places new)
    */
   updateTakeProfit(symbol: string, takeProfit: number): Promise<boolean>;
+
+  /**
+   * Place stop loss order for an existing position
+   */
+  placeStopLossOrder(symbol: string, stopPrice: number): Promise<boolean>;
+
+  /**
+   * Place take profit order for an existing position
+   */
+  placeTakeProfitOrder(symbol: string, takeProfitPrice: number): Promise<boolean>;
 
   // ============================================================================
   // Market Data

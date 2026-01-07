@@ -21,7 +21,7 @@ const logger = createLogger('binance-exchange');
  */
 export class BinanceExchange implements IExchange {
   readonly name = 'binance';
-  private client: ccxt.binanceusdm;
+  private client: InstanceType<typeof ccxt.binanceusdm>;
   private connected = false;
   private testnet: boolean;
 
@@ -70,14 +70,16 @@ export class BinanceExchange implements IExchange {
 
   async getBalance(): Promise<AccountBalance> {
     const balance = await this.client.fetchBalance();
-    const usdt = balance.USDT ?? balance.total?.USDT;
+    const free = balance.free as Record<string, number> | undefined;
+    const total = balance.total as Record<string, number> | undefined;
+    const info = balance.info as Record<string, string> | undefined;
 
     return {
       currency: 'USDT',
-      available: balance.free?.USDT ?? 0,
-      total: typeof usdt === 'number' ? usdt : (balance.total?.USDT ?? 0),
-      unrealizedPnl: balance.info?.totalUnrealizedProfit
-        ? parseFloat(balance.info.totalUnrealizedProfit)
+      available: free?.['USDT'] ?? 0,
+      total: total?.['USDT'] ?? 0,
+      unrealizedPnl: info?.['totalUnrealizedProfit']
+        ? parseFloat(info['totalUnrealizedProfit'])
         : 0,
     };
   }
@@ -128,29 +130,85 @@ export class BinanceExchange implements IExchange {
       await this.setMarginMode(symbol, marginMode);
     }
 
-    logger.info({ symbol, side, type, quantity, price }, 'Placing order');
+    // Round quantity and price to exchange precision
+    const roundedQuantity = parseFloat(this.client.amountToPrecision(symbol, quantity));
+    const roundedPrice = price ? parseFloat(this.client.priceToPrecision(symbol, price)) : undefined;
 
-    // Place main order
+    // Check minimum order size
+    const market = this.client.market(symbol);
+    const minAmount = market.limits?.amount?.min ?? 0;
+    // Binance Futures minimum notional is ~100-200 USDT depending on symbol
+    // Use 185 USDT as safe default (user confirmed BTC requires ~182 USDT)
+    const minCost = market.limits?.cost?.min ?? 185;
+
+    logger.info({
+      symbol,
+      originalQuantity: quantity,
+      roundedQuantity,
+      minAmount,
+      minCost,
+      precision: market.precision,
+    }, 'Order size validation');
+
+    // Fetch current price for validation (needed for both market orders and notional check)
+    const ticker = await this.client.fetchTicker(symbol);
+    const currentPrice = ticker.last ?? 0;
+    const estimatedPrice = roundedPrice ?? currentPrice;
+
+    // Calculate the minimum quantity needed to meet notional requirement
+    const minQuantityForNotional = minCost / currentPrice;
+    const effectiveMinQuantity = Math.max(minAmount, minQuantityForNotional);
+
+    if (roundedQuantity < effectiveMinQuantity) {
+      const base = symbol.split('/')[0];
+      throw new Error(
+        `Quantity ${roundedQuantity} ${base} ($${(roundedQuantity * currentPrice).toFixed(2)}) is below minimum. ` +
+        `Need at least ${effectiveMinQuantity.toFixed(6)} ${base} ($${minCost.toFixed(0)}) for ${symbol}.`
+      );
+    }
+
+    // Check notional value (order value in USDT)
+    const orderCost = roundedQuantity * estimatedPrice;
+
+    logger.info({
+      symbol,
+      side,
+      type,
+      quantity: roundedQuantity,
+      price: roundedPrice,
+      orderValue: orderCost.toFixed(2),
+      originalQuantity: quantity,
+    }, 'Placing order');
+
+    // Build order params
+    const orderParams: Record<string, unknown> = {
+      reduceOnly: false,
+    };
+
+    // Position-attached SL/TP (stopLossPrice/takeProfitPrice) only works for MARKET orders
+    // For LIMIT orders, we place SL/TP separately after the order fills
+    if (type === 'market') {
+      if (stopLoss) {
+        orderParams.stopLossPrice = parseFloat(this.client.priceToPrecision(symbol, stopLoss));
+        logger.info({ symbol, stopLossPrice: orderParams.stopLossPrice }, 'Attaching stop loss to market order');
+      }
+      if (takeProfit) {
+        orderParams.takeProfitPrice = parseFloat(this.client.priceToPrecision(symbol, takeProfit));
+        logger.info({ symbol, takeProfitPrice: orderParams.takeProfitPrice }, 'Attaching take profit to market order');
+      }
+    } else {
+      logger.info({ symbol, stopLoss, takeProfit }, 'Limit order - SL/TP will be placed after fill');
+    }
+
+    // Place main order (with SL/TP attached only for market orders)
     const ccxtOrder = await this.client.createOrder(
       symbol,
       type,
       side,
-      quantity,
-      price,
-      {
-        reduceOnly: false,
-      }
+      roundedQuantity,
+      roundedPrice,
+      orderParams
     );
-
-    // Place stop loss if specified
-    if (stopLoss) {
-      await this.placeStopLoss(symbol, side, quantity, stopLoss);
-    }
-
-    // Place take profit if specified
-    if (takeProfit) {
-      await this.placeTakeProfit(symbol, side, quantity, takeProfit);
-    }
 
     return this.mapOrderResult(ccxtOrder);
   }
@@ -159,26 +217,40 @@ export class BinanceExchange implements IExchange {
     symbol: string,
     side: OrderSide,
     quantity: number,
-    stopPrice: number
+    stopPrice: number,
+    useClosePosition: boolean = true
   ): Promise<void> {
     const closeSide = side === 'buy' ? 'sell' : 'buy';
 
+    // Round stop price and quantity to exchange precision
+    const roundedStopPrice = parseFloat(this.client.priceToPrecision(symbol, stopPrice));
+    const roundedQuantity = parseFloat(this.client.amountToPrecision(symbol, quantity));
+
     try {
+      // For market orders (position exists): use reduceOnly + closePosition
+      // For limit orders (no position yet): conditional order without reduceOnly
+      const params: Record<string, unknown> = {
+        stopPrice: roundedStopPrice,
+      };
+
+      if (useClosePosition) {
+        // Position exists - use reduceOnly and closePosition
+        params.reduceOnly = true;
+        params.closePosition = true;
+      }
+      // For limit orders: no reduceOnly, just a conditional stop order
+
       await this.client.createOrder(
         symbol,
         'STOP_MARKET',
         closeSide,
-        quantity,
+        roundedQuantity,
         undefined,
-        {
-          stopPrice,
-          reduceOnly: true,
-          closePosition: true,
-        }
+        params
       );
-      logger.debug({ symbol, stopPrice }, 'Stop loss placed');
+      logger.info({ symbol, stopPrice: roundedStopPrice, useClosePosition }, 'Stop loss placed');
     } catch (error) {
-      logger.error({ symbol, stopPrice, error }, 'Failed to place stop loss');
+      logger.error({ symbol, stopPrice: roundedStopPrice, error }, 'Failed to place stop loss');
       throw error;
     }
   }
@@ -187,26 +259,40 @@ export class BinanceExchange implements IExchange {
     symbol: string,
     side: OrderSide,
     quantity: number,
-    takeProfitPrice: number
+    takeProfitPrice: number,
+    useClosePosition: boolean = true
   ): Promise<void> {
     const closeSide = side === 'buy' ? 'sell' : 'buy';
 
+    // Round take profit price and quantity to exchange precision
+    const roundedTpPrice = parseFloat(this.client.priceToPrecision(symbol, takeProfitPrice));
+    const roundedQuantity = parseFloat(this.client.amountToPrecision(symbol, quantity));
+
     try {
+      // For market orders (position exists): use reduceOnly + closePosition
+      // For limit orders (no position yet): conditional order without reduceOnly
+      const params: Record<string, unknown> = {
+        stopPrice: roundedTpPrice,
+      };
+
+      if (useClosePosition) {
+        // Position exists - use reduceOnly and closePosition
+        params.reduceOnly = true;
+        params.closePosition = true;
+      }
+      // For limit orders: no reduceOnly, just a conditional TP order
+
       await this.client.createOrder(
         symbol,
         'TAKE_PROFIT_MARKET',
         closeSide,
-        quantity,
+        roundedQuantity,
         undefined,
-        {
-          stopPrice: takeProfitPrice,
-          reduceOnly: true,
-          closePosition: true,
-        }
+        params
       );
-      logger.debug({ symbol, takeProfitPrice }, 'Take profit placed');
+      logger.info({ symbol, takeProfitPrice: roundedTpPrice, useClosePosition }, 'Take profit placed');
     } catch (error) {
-      logger.error({ symbol, takeProfitPrice, error }, 'Failed to place take profit');
+      logger.error({ symbol, takeProfitPrice: roundedTpPrice, error }, 'Failed to place take profit');
       throw error;
     }
   }
@@ -246,7 +332,7 @@ export class BinanceExchange implements IExchange {
 
   async getOpenOrders(symbol?: string): Promise<OrderResult[]> {
     const orders = await this.client.fetchOpenOrders(symbol);
-    return orders.map((o) => this.mapOrderResult(o));
+    return orders.map((o: Order) => this.mapOrderResult(o));
   }
 
   // ============================================================================
@@ -256,14 +342,14 @@ export class BinanceExchange implements IExchange {
   async getPositions(): Promise<Position[]> {
     const positions = await this.client.fetchPositions();
     return positions
-      .filter((p) => parseFloat(String(p.contracts ?? 0)) > 0)
-      .map((p) => this.mapPosition(p));
+      .filter((p: CCXTPosition) => parseFloat(String(p.contracts ?? 0)) > 0)
+      .map((p: CCXTPosition) => this.mapPosition(p));
   }
 
   async getPosition(symbol: string): Promise<Position | null> {
     const positions = await this.client.fetchPositions([symbol]);
     const position = positions.find(
-      (p) => p.symbol === symbol && parseFloat(String(p.contracts ?? 0)) > 0
+      (p: CCXTPosition) => p.symbol === symbol && parseFloat(String(p.contracts ?? 0)) > 0
     );
     return position ? this.mapPosition(position) : null;
   }
@@ -293,16 +379,6 @@ export class BinanceExchange implements IExchange {
 
   async updateStopLoss(symbol: string, stopLoss: number): Promise<boolean> {
     try {
-      // Cancel existing stop orders
-      const openOrders = await this.getOpenOrders(symbol);
-      const stopOrders = openOrders.filter(
-        (o) => o.type === 'limit' && o.status === 'new'
-      );
-
-      for (const order of stopOrders) {
-        await this.cancelOrder(order.orderId, symbol);
-      }
-
       // Get current position to determine side and quantity
       const position = await this.getPosition(symbol);
       if (!position) {
@@ -310,8 +386,16 @@ export class BinanceExchange implements IExchange {
         return false;
       }
 
-      // Place new stop loss
+      // Cancel ALL orders for this symbol (including conditional SL/TP)
+      // This is necessary because fetchOpenOrders doesn't return STOP_MARKET orders
+      await this.client.cancelAllOrders(symbol);
+      logger.debug({ symbol }, 'Cancelled all existing orders');
+
+      // Round stop price to exchange precision
+      const roundedStopPrice = parseFloat(this.client.priceToPrecision(symbol, stopLoss));
       const closeSide = position.side === 'long' ? 'sell' : 'buy';
+
+      // Place new stop loss as STOP_MARKET with reduceOnly
       await this.client.createOrder(
         symbol,
         'STOP_MARKET',
@@ -319,13 +403,13 @@ export class BinanceExchange implements IExchange {
         position.quantity,
         undefined,
         {
-          stopPrice: stopLoss,
+          stopPrice: roundedStopPrice,
           reduceOnly: true,
           closePosition: true,
         }
       );
 
-      logger.info({ symbol, stopLoss }, 'Stop loss updated');
+      logger.info({ symbol, stopLoss: roundedStopPrice, side: closeSide }, 'Stop loss updated');
       return true;
     } catch (error) {
       logger.error({ symbol, stopLoss, error }, 'Failed to update stop loss');
@@ -341,7 +425,12 @@ export class BinanceExchange implements IExchange {
         return false;
       }
 
+      // Cancel all orders first (to remove existing TP)
+      await this.client.cancelAllOrders(symbol);
+
+      const roundedTpPrice = parseFloat(this.client.priceToPrecision(symbol, takeProfit));
       const closeSide = position.side === 'long' ? 'sell' : 'buy';
+
       await this.client.createOrder(
         symbol,
         'TAKE_PROFIT_MARKET',
@@ -349,16 +438,80 @@ export class BinanceExchange implements IExchange {
         position.quantity,
         undefined,
         {
-          stopPrice: takeProfit,
+          stopPrice: roundedTpPrice,
           reduceOnly: true,
           closePosition: true,
         }
       );
 
-      logger.info({ symbol, takeProfit }, 'Take profit updated');
+      logger.info({ symbol, takeProfit: roundedTpPrice }, 'Take profit updated');
       return true;
     } catch (error) {
       logger.error({ symbol, takeProfit, error }, 'Failed to update take profit');
+      return false;
+    }
+  }
+
+  async placeStopLossOrder(symbol: string, stopPrice: number): Promise<boolean> {
+    try {
+      const position = await this.getPosition(symbol);
+      if (!position) {
+        logger.warn({ symbol }, 'No position found to place SL');
+        return false;
+      }
+
+      const roundedStopPrice = parseFloat(this.client.priceToPrecision(symbol, stopPrice));
+      const closeSide = position.side === 'long' ? 'sell' : 'buy';
+
+      await this.client.createOrder(
+        symbol,
+        'STOP_MARKET',
+        closeSide,
+        position.quantity,
+        undefined,
+        {
+          stopPrice: roundedStopPrice,
+          reduceOnly: true,
+          closePosition: true,
+        }
+      );
+
+      logger.info({ symbol, stopPrice: roundedStopPrice, side: closeSide }, 'Stop loss order placed');
+      return true;
+    } catch (error) {
+      logger.error({ symbol, stopPrice, error }, 'Failed to place stop loss order');
+      return false;
+    }
+  }
+
+  async placeTakeProfitOrder(symbol: string, takeProfitPrice: number): Promise<boolean> {
+    try {
+      const position = await this.getPosition(symbol);
+      if (!position) {
+        logger.warn({ symbol }, 'No position found to place TP');
+        return false;
+      }
+
+      const roundedTpPrice = parseFloat(this.client.priceToPrecision(symbol, takeProfitPrice));
+      const closeSide = position.side === 'long' ? 'sell' : 'buy';
+
+      await this.client.createOrder(
+        symbol,
+        'TAKE_PROFIT_MARKET',
+        closeSide,
+        position.quantity,
+        undefined,
+        {
+          stopPrice: roundedTpPrice,
+          reduceOnly: true,
+          closePosition: true,
+        }
+      );
+
+      logger.info({ symbol, takeProfitPrice: roundedTpPrice, side: closeSide }, 'Take profit order placed');
+      return true;
+    } catch (error) {
+      logger.error({ symbol, takeProfitPrice, error }, 'Failed to place take profit order');
       return false;
     }
   }

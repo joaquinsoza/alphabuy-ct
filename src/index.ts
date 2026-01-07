@@ -1,4 +1,4 @@
-import { loadConfig, getConfig } from './core/config.js';
+import { loadConfig } from './core/config.js';
 import { createLogger } from './core/logger.js';
 import { initDatabase, closeDatabase } from './database/client.js';
 import { createExchange } from './exchange/factory.js';
@@ -6,6 +6,8 @@ import { createTelegramListener } from './telegram/listener.js';
 import { createTelegramNotifier } from './telegram/notifier.js';
 import { createRiskCalculator } from './risk/calculator.js';
 import { createPositionManager } from './position/manager.js';
+import { createOrderMonitor } from './position/order-monitor.js';
+import { parseMessage } from './parser/signal-parser.js';
 import type { ParsedMessage } from './core/types.js';
 
 const logger = createLogger('main');
@@ -84,6 +86,37 @@ async function main(): Promise<void> {
         unrealizedPnl: balance.unrealizedPnl,
       };
     },
+    onTest: async (rawMessage: string) => {
+      // Parse the message exactly like it came from VIP channel
+      const parsed = parseMessage(rawMessage, new Date(), -1); // -1 as test message ID
+
+      logger.info({ type: parsed.type, raw: rawMessage }, 'Test signal received');
+
+      if (parsed.type === 'unknown') {
+        return { success: false, message: `Could not parse message. Type: unknown` };
+      }
+
+      // Process the signal through the same flow as real messages
+      try {
+        switch (parsed.type) {
+          case 'order':
+            await positionManager.handleTradingSignal(parsed);
+            return { success: true, message: `Order signal processed: ${parsed.side} ${parsed.instrument} @ $${parsed.price}` };
+          case 'sl_update':
+            await positionManager.handleStopLossUpdate(parsed);
+            return { success: true, message: `SL update processed: ${parsed.instrument} → $${parsed.newStopLoss}` };
+          case 'close':
+            await positionManager.handlePositionClose(parsed);
+            return { success: true, message: `Close signal processed: ${parsed.instrument} @ $${parsed.closePrice}` };
+          case 'pending_summary':
+            await positionManager.handlePendingOrdersSummary(parsed);
+            return { success: true, message: `Pending summary processed: ${parsed.orders.length} orders` };
+        }
+      } catch (error) {
+        logger.error({ error, parsed }, 'Error processing test signal');
+        throw error;
+      }
+    },
   });
 
   // Start the notifier bot
@@ -95,8 +128,15 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  // Initialize order monitor (polls for order fills, places SL/TP, sends notifications)
+  const orderMonitor = createOrderMonitor(exchange, notifier, config.risk);
+
   // Sync positions with exchange on startup
   await positionManager.syncWithExchange();
+
+  // Start order monitor
+  orderMonitor.start();
+  logger.info('Order monitor started');
 
   // Initialize Telegram listener
   const listener = createTelegramListener({
@@ -158,6 +198,7 @@ async function main(): Promise<void> {
     logger.info({ signal }, 'Shutting down...');
 
     try {
+      orderMonitor.stop();
       await listener.stop();
       await closeDatabase();
       logger.info('Shutdown complete');

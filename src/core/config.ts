@@ -37,6 +37,9 @@ const envSchema = z.object({
   // SL Selection (1=aggressive, 2=middle, 3=safe)
   PREFERRED_SL_INDEX: z.string().transform(Number).default('2'),
 
+  // Max price distance for direct entries (%)
+  MAX_ENTRY_PRICE_DISTANCE_PERCENT: z.string().transform(Number).default('0.5'),
+
   // Database
   DATABASE_URL: z.string().min(1),
 
@@ -93,6 +96,7 @@ export function loadConfig(): AppConfig {
       maxLeverage: env.MAX_LEVERAGE,
       lotSizeRiskMultipliers,
       preferredSlIndex: env.PREFERRED_SL_INDEX,
+      maxEntryPriceDistancePercent: env.MAX_ENTRY_PRICE_DISTANCE_PERCENT,
     },
     database: {
       url: env.DATABASE_URL,

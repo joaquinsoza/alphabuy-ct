@@ -6,7 +6,7 @@
 // Signal Types (from Telegram)
 // ============================================================================
 
-export type SignalStatus = 'created' | 'executed';
+export type SignalStatus = 'created' | 'executed' | 'direct';
 export type OrderSide = 'buy' | 'sell';
 export type OrderType = 'limit' | 'market';
 export type LotSize = 'bajo' | 'medio' | 'alto';
@@ -186,6 +186,8 @@ export interface RiskConfig {
   maxLeverage: number;
   lotSizeRiskMultipliers: Record<LotSize, number>;
   preferredSlIndex: number;
+  /** Max price distance (%) to accept for direct/market entries. Default 0.5% */
+  maxEntryPriceDistancePercent: number;
 }
 
 // ============================================================================

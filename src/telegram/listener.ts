@@ -1,22 +1,26 @@
 import { TelegramClient } from 'telegram';
 import { StringSession } from 'telegram/sessions/index.js';
-import { NewMessage, type NewMessageEvent } from 'telegram/events/index.js';
 import * as readline from 'readline';
 import * as fs from 'fs';
 import * as path from 'path';
 import { createLogger } from '../core/logger.js';
 import { parseMessage } from '../parser/signal-parser.js';
 import type { ParsedMessage } from '../core/types.js';
+import type { Entity } from 'telegram/define.js';
 
 const logger = createLogger('telegram-listener');
 
 // Session file path
 const SESSION_FILE = './data/telegram-session.txt';
 
+// Polling interval (ms) - check for new messages every 3 seconds
+const POLL_INTERVAL_MS = 3000;
+
 /**
- * Telegram Channel Listener
+ * Telegram Channel Listener (Polling-based)
  *
- * Uses MTProto API to monitor a channel for new messages.
+ * Uses MTProto API to monitor a channel for new messages via polling.
+ * Polling is more reliable than events for large/popular channels.
  * Requires user authentication (not bot) to read from channels.
  */
 export class TelegramListener {
@@ -28,6 +32,9 @@ export class TelegramListener {
   private channelId: string;
   private messageHandler: ((message: ParsedMessage) => Promise<void>) | null = null;
   private running = false;
+  private pollInterval: NodeJS.Timeout | null = null;
+  private lastMessageId: number = 0;
+  private channelEntity: Entity | null = null;
 
   constructor(config: {
     apiId: number;
@@ -119,7 +126,7 @@ export class TelegramListener {
   }
 
   /**
-   * Start listening for new messages
+   * Start listening for new messages (polling-based)
    */
   async startListening(): Promise<void> {
     if (!this.client) {
@@ -134,14 +141,13 @@ export class TelegramListener {
     this.running = true;
 
     // Resolve channel entity
-    let channelEntity;
     try {
-      channelEntity = await this.client.getEntity(this.channelId);
+      this.channelEntity = await this.client.getEntity(this.channelId);
       logger.info(
         {
           channelId: this.channelId,
-          entityId: channelEntity.id?.toString(),
-          entityClassName: channelEntity.className,
+          entityId: this.channelEntity.id?.toString(),
+          entityClassName: this.channelEntity.className,
         },
         'Resolved channel entity'
       );
@@ -150,45 +156,71 @@ export class TelegramListener {
       throw error;
     }
 
-    // Use the numeric ID from the resolved entity for better matching
-    const numericId = channelEntity.id;
+    // Get the latest message ID to start from (don't process old messages)
+    try {
+      const recentMessages = await this.client.getMessages(this.channelEntity, { limit: 1 });
+      if (recentMessages.length > 0 && recentMessages[0]) {
+        this.lastMessageId = recentMessages[0].id;
+        logger.info({ lastMessageId: this.lastMessageId }, 'Initialized from latest message');
+      }
+    } catch (error) {
+      logger.warn({ error }, 'Failed to get initial message ID, starting from 0');
+    }
 
-    // DEBUG: Add a catch-all handler first to verify we receive ANY messages
-    this.client.addEventHandler(
-      async (event: NewMessageEvent) => {
-        const chatId = event.chatId?.toString();
-        logger.debug(
-          {
-            chatId,
-            numericId: numericId?.toString(),
-            matches: chatId === numericId?.toString(),
-          },
-          'DEBUG: Received message from chat'
-        );
-      },
-      new NewMessage({})
-    );
-
-    // Add message handler with the resolved entity ID
-    this.client.addEventHandler(
-      async (event: NewMessageEvent) => {
-        logger.debug('Event handler triggered for target channel');
-        await this.handleNewMessage(event);
-      },
-      new NewMessage({ chats: [numericId] })
-    );
+    // Start polling
+    this.pollInterval = setInterval(() => {
+      this.pollForMessages().catch((error) => {
+        logger.error({ error }, 'Error during polling');
+      });
+    }, POLL_INTERVAL_MS);
 
     logger.info(
-      { channelId: this.channelId, numericId: numericId?.toString() },
-      'Started listening for messages'
+      {
+        channelId: this.channelId,
+        pollInterval: POLL_INTERVAL_MS,
+        lastMessageId: this.lastMessageId,
+      },
+      'Started polling for messages'
     );
   }
 
-  private async handleNewMessage(event: NewMessageEvent): Promise<void> {
-    const message = event.message;
+  /**
+   * Poll for new messages from the channel
+   */
+  private async pollForMessages(): Promise<void> {
+    if (!this.client || !this.channelEntity || !this.running) {
+      return;
+    }
 
+    try {
+      // Fetch recent messages (limit 10 to catch any we might have missed)
+      const messages = await this.client.getMessages(this.channelEntity, { limit: 10 });
+
+      // Filter for new messages (ID > lastMessageId) and sort by ID ascending
+      const newMessages = messages
+        .filter((msg) => msg.id > this.lastMessageId)
+        .sort((a, b) => a.id - b.id);
+
+      if (newMessages.length > 0) {
+        logger.debug({ count: newMessages.length }, 'Found new messages');
+
+        for (const message of newMessages) {
+          await this.handleMessage(message);
+          this.lastMessageId = message.id;
+        }
+      }
+    } catch (error) {
+      // Log but don't crash on network errors
+      logger.warn({ error }, 'Failed to poll messages (will retry)');
+    }
+  }
+
+  /**
+   * Handle a single message
+   */
+  private async handleMessage(message: { id: number; text?: string; date: number }): Promise<void> {
     if (!message.text) {
-      logger.debug('Received non-text message, ignoring');
+      logger.debug({ messageId: message.id }, 'Received non-text message, ignoring');
       return;
     }
 
@@ -226,6 +258,14 @@ export class TelegramListener {
    */
   async stop(): Promise<void> {
     this.running = false;
+
+    // Clear polling interval
+    if (this.pollInterval) {
+      clearInterval(this.pollInterval);
+      this.pollInterval = null;
+      logger.info('Stopped polling');
+    }
+
     if (this.client) {
       await this.client.disconnect();
       logger.info('Disconnected from Telegram');

@@ -29,6 +29,7 @@ export interface BotCommandHandlers {
     total: number;
     unrealizedPnl: number;
   }>;
+  onTest?: (rawMessage: string) => Promise<{ success: boolean; message: string }>;
 }
 
 export class TelegramNotifier {
@@ -101,6 +102,7 @@ export class TelegramNotifier {
 /status - Show today's trading stats
 /balance - Show account balance
 /positions - Show open positions
+/test "signal" - Test a signal (executes real orders!)
 /help - Show this help message
       `.trim();
 
@@ -193,6 +195,44 @@ ${pnlEmoji} <b>P&L Today:</b> ${pnlText}
       } catch (error) {
         logger.error({ error }, 'Error handling /positions command');
         await ctx.reply('Error fetching positions.');
+      }
+    });
+
+    // /test command - execute a signal as if it came from VIP channel
+    this.bot.command('test', async (ctx) => {
+      if (!this.handlers?.onTest) {
+        await ctx.reply('Test handler not configured.');
+        return;
+      }
+
+      const text = ctx.message?.text ?? '';
+      // Extract content between quotes: /test "signal here"
+      const match = text.match(/\/test\s+[""](.+)[""]$/s);
+
+      if (!match?.[1]) {
+        await ctx.reply(
+          '<b>Usage:</b> /test "signal text"\n\n' +
+          '<b>Examples:</b>\n' +
+          '<code>/test "🚀 SL ETHUSD $3164"</code>\n' +
+          '<code>/test "Buy limit Creada BTCUSD $95000, Sl: 90000; Lotaje: Medio"</code>',
+          { parse_mode: 'HTML' }
+        );
+        return;
+      }
+
+      const rawSignal = match[1];
+      await ctx.reply(`<b>🧪 Testing signal:</b>\n<code>${rawSignal}</code>\n\n<i>Processing...</i>`, { parse_mode: 'HTML' });
+
+      try {
+        const result = await this.handlers.onTest(rawSignal);
+        if (result.success) {
+          await ctx.reply(`<b>✅ Test Complete</b>\n\n${result.message}`, { parse_mode: 'HTML' });
+        } else {
+          await ctx.reply(`<b>❌ Test Failed</b>\n\n${result.message}`, { parse_mode: 'HTML' });
+        }
+      } catch (error) {
+        logger.error({ error, rawSignal }, 'Error handling /test command');
+        await ctx.reply(`<b>❌ Error:</b> ${error instanceof Error ? error.message : String(error)}`, { parse_mode: 'HTML' });
       }
     });
 
