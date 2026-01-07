@@ -25,10 +25,13 @@ const logger = createLogger('signal-parser');
  * 4. Pending Summary: Multi-line list starting with "ORDENES PENDIENTES"
  */
 
-// Remove emojis and extra whitespace
+// Remove emojis, markdown, and extra whitespace
 function cleanMessage(text: string): string {
   return text
-    .replace(/[\u{1F300}-\u{1F9FF}]/gu, '') // Remove emojis
+    .replace(/\*\*/g, '')                    // Remove markdown bold
+    .replace(/[\u{1F300}-\u{1F9FF}]/gu, '')  // Remove emojis
+    .replace(/[\u{2600}-\u{26FF}]/gu, '')    // Remove misc symbols
+    .replace(/[\u{2700}-\u{27BF}]/gu, '')    // Remove dingbats
     .replace(/\s+/g, ' ')                    // Normalize whitespace
     .trim();
 }
@@ -49,11 +52,11 @@ function parseLotSize(str: string): LotSize | undefined {
   return undefined;
 }
 
-// Parse order side
+// Parse order side (English and Spanish)
 function parseOrderSide(str: string): OrderSide | null {
   const lower = str.toLowerCase();
-  if (lower.includes('buy')) return 'buy';
-  if (lower.includes('sell')) return 'sell';
+  if (lower.includes('buy') || lower.includes('compra')) return 'buy';
+  if (lower.includes('sell') || lower.includes('venta')) return 'sell';
   return null;
 }
 
@@ -69,14 +72,28 @@ function parseSignalStatus(str: string): SignalStatus | null {
   const lower = str.toLowerCase();
   if (lower.includes('creada')) return 'created';
   if (lower.includes('ejecutada')) return 'executed';
+  // For signals without explicit status (like "Compra TSLA $437"), treat as executed
+  if (lower.includes('compra') || lower.includes('venta')) return 'executed';
   return null;
 }
 
 // Parse instrument (BTCUSD, ETHUSD, TSLA, etc.)
 function parseInstrument(str: string): string | null {
   // Match common patterns: BTCUSD, ETHUSD, TSLA, etc.
-  const match = str.match(/\b([A-Z]{2,10}(?:USD)?)\b/);
-  return match?.[1] ?? null;
+  // Exclude common non-instrument words
+  const excludeWords = ['SL', 'TP', 'USD', 'USDT', 'BUY', 'SELL', 'LIMIT', 'MARKET', 'CREADA', 'EJECUTADA', 'CIERRE', 'COMPRA', 'VENTA'];
+
+  // Find all potential instrument matches
+  const matches = str.match(/\b([A-Z]{2,10}(?:USD)?)\b/g);
+  if (!matches) return null;
+
+  // Return first match that's not in exclude list
+  for (const match of matches) {
+    if (!excludeWords.includes(match.toUpperCase())) {
+      return match;
+    }
+  }
+  return null;
 }
 
 // Parse multiple stop loss levels
@@ -103,6 +120,7 @@ function parseTakeProfit(str: string): number | undefined {
 /**
  * Parse a trading signal (CREADA or EJECUTADA)
  * Format: "Buy limit Creada BTCUSD $112764.51, Sl: 73700; Lotaje: Medio"
+ * Also handles: "**⏱️📈** Buy limit **Creada** BTCUSD $93818.56, Sl: 64800, 73700, 79000; Lotaje: **Medio**"
  */
 function parseTradingSignal(
   text: string,
@@ -119,8 +137,10 @@ function parseTradingSignal(
     return null;
   }
 
-  // Extract entry price - look for $ followed by number
-  const priceMatch = cleaned.match(/\$\s*([\d,]+\.?\d*)/);
+  // Extract entry price - look for the price that comes AFTER the instrument and BEFORE "Sl:"
+  // Pattern: BTCUSD $93818.56, Sl: or BTCUSD $93818.56 Sl:
+  const pricePattern = new RegExp(`${instrument}\\s*\\$?\\s*([\\d,]+\\.?\\d*)`, 'i');
+  const priceMatch = cleaned.match(pricePattern);
   const price = priceMatch ? parseFloat(priceMatch[1].replace(/,/g, '')) : null;
 
   if (!price) {
@@ -152,6 +172,7 @@ function parseTradingSignal(
 /**
  * Parse stop loss update
  * Format: "SL BTCUSD $112880"
+ * Also handles: "**🚀** SL **BTCUSD** $93600"
  */
 function parseStopLossUpdate(
   text: string,
@@ -160,8 +181,15 @@ function parseStopLossUpdate(
 ): StopLossUpdate | null {
   const cleaned = cleanMessage(text);
 
-  // Check if it starts with "SL " (not part of a larger message)
-  if (!cleaned.match(/^SL\s+[A-Z]/i)) {
+  // Check for SL update pattern - can start with emoji or directly with SL
+  // Pattern: SL followed by instrument and price
+  // Examples: "🚀 SL BTCUSD $93600", "SL BTCUSD $112880"
+  if (!cleaned.match(/\bSL\s+[A-Z]/i)) {
+    return null;
+  }
+
+  // Make sure this isn't part of a trading signal (which has "Sl:" with colon for stop loss levels)
+  if (cleaned.match(/\bSl:/i) || cleaned.match(/\b(creada|ejecutada|compra|venta|buy|sell)\b/i)) {
     return null;
   }
 
