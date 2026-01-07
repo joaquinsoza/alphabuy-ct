@@ -53,13 +53,6 @@ async function main(): Promise<void> {
 
   // Initialize notifier
   const notifier = createTelegramNotifier(config.telegram.botToken, config.telegram.chatId);
-  try {
-    await notifier.start();
-    logger.info('Notifier bot started');
-  } catch (error) {
-    logger.error({ error }, 'Failed to start notifier bot');
-    process.exit(1);
-  }
 
   // Initialize risk calculator
   const riskCalculator = createRiskCalculator(config.risk);
@@ -71,6 +64,36 @@ async function main(): Promise<void> {
     notifier,
     config.risk
   );
+
+  // Wire up command handlers before starting the bot
+  notifier.setCommandHandlers({
+    onStatus: async () => {
+      const stats = await positionManager.getDailyStats();
+      return {
+        openPositions: stats.openPositions,
+        totalPnl: stats.totalPnl,
+        winningTrades: stats.winningTrades,
+        losingTrades: stats.losingTrades,
+      };
+    },
+    onBalance: async () => {
+      const balance = await exchange.getBalance();
+      return {
+        available: balance.available,
+        total: balance.total,
+        unrealizedPnl: balance.unrealizedPnl,
+      };
+    },
+  });
+
+  // Start the notifier bot
+  try {
+    await notifier.start();
+    logger.info('Notifier bot started');
+  } catch (error) {
+    logger.error({ error }, 'Failed to start notifier bot');
+    process.exit(1);
+  }
 
   // Sync positions with exchange on startup
   await positionManager.syncWithExchange();

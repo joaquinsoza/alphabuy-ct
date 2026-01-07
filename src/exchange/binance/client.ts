@@ -23,12 +23,14 @@ export class BinanceExchange implements IExchange {
   readonly name = 'binance';
   private client: ccxt.binanceusdm;
   private connected = false;
+  private testnet: boolean;
 
   constructor(credentials: ExchangeCredentials) {
+    this.testnet = credentials.testnet ?? false;
+
     this.client = new ccxt.binanceusdm({
       apiKey: credentials.apiKey,
       secret: credentials.apiSecret,
-      sandbox: credentials.testnet ?? false,
       enableRateLimit: true,
       options: {
         defaultType: 'future',
@@ -36,7 +38,12 @@ export class BinanceExchange implements IExchange {
       },
     });
 
-    logger.info({ testnet: credentials.testnet }, 'Binance client initialized');
+    // IMPORTANT: setSandboxMode must be called immediately after instantiation
+    if (this.testnet) {
+      this.client.setSandboxMode(true);
+    }
+
+    logger.info({ testnet: this.testnet }, 'Binance client initialized');
   }
 
   async connect(): Promise<void> {
@@ -46,7 +53,7 @@ export class BinanceExchange implements IExchange {
       // Test authentication by fetching balance
       await this.client.fetchBalance();
       this.connected = true;
-      logger.info('Connected to Binance Futures');
+      logger.info({ testnet: this.testnet }, 'Connected to Binance Futures');
     } catch (error) {
       logger.error({ error }, 'Failed to connect to Binance');
       throw error;

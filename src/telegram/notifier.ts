@@ -17,14 +17,36 @@ const logger = createLogger('telegram-notifier');
  * Sends notifications to the user via a Telegram bot.
  * Uses grammy library for bot API.
  */
+export interface BotCommandHandlers {
+  onStatus: () => Promise<{
+    openPositions: number;
+    totalPnl: number;
+    winningTrades: number;
+    losingTrades: number;
+  }>;
+  onBalance: () => Promise<{
+    available: number;
+    total: number;
+    unrealizedPnl: number;
+  }>;
+}
+
 export class TelegramNotifier {
   private bot: Bot;
   private chatId: string;
   private enabled = true;
+  private handlers: BotCommandHandlers | null = null;
 
   constructor(botToken: string, chatId: string) {
     this.bot = new Bot(botToken);
     this.chatId = chatId;
+  }
+
+  /**
+   * Register command handlers
+   */
+  setCommandHandlers(handlers: BotCommandHandlers): void {
+    this.handlers = handlers;
   }
 
   /**
@@ -54,14 +76,127 @@ export class TelegramNotifier {
             parse_mode: 'HTML',
           });
         });
-
-        // Start polling for messages
-        this.bot.start();
       }
+
+      // Register command handlers
+      this.registerCommands();
+
+      // Start polling for messages/commands
+      this.bot.start();
     } catch (error) {
       logger.error({ error }, 'Failed to start notifier bot');
       throw error;
     }
+  }
+
+  /**
+   * Register bot commands
+   */
+  private registerCommands(): void {
+    // /help command
+    this.bot.command('help', async (ctx) => {
+      const message = `
+<b>🤖 AlphaBuy Bot Commands</b>
+
+/status - Show today's trading stats
+/balance - Show account balance
+/positions - Show open positions
+/help - Show this help message
+      `.trim();
+
+      await ctx.reply(message, { parse_mode: 'HTML' });
+    });
+
+    // /status command
+    this.bot.command('status', async (ctx) => {
+      if (!this.handlers) {
+        await ctx.reply('Bot not fully initialized yet.');
+        return;
+      }
+
+      try {
+        const stats = await this.handlers.onStatus();
+        const winRate = (stats.winningTrades + stats.losingTrades) > 0
+          ? ((stats.winningTrades / (stats.winningTrades + stats.losingTrades)) * 100).toFixed(1)
+          : '0.0';
+
+        const pnlEmoji = stats.totalPnl >= 0 ? '💰' : '📉';
+        const pnlText = stats.totalPnl >= 0
+          ? `+$${stats.totalPnl.toFixed(2)}`
+          : `-$${Math.abs(stats.totalPnl).toFixed(2)}`;
+
+        const message = `
+<b>📊 Today's Status</b>
+
+<b>Open Positions:</b> ${stats.openPositions}
+<b>Wins:</b> ${stats.winningTrades} | <b>Losses:</b> ${stats.losingTrades}
+<b>Win Rate:</b> ${winRate}%
+${pnlEmoji} <b>P&L Today:</b> ${pnlText}
+        `.trim();
+
+        await ctx.reply(message, { parse_mode: 'HTML' });
+      } catch (error) {
+        logger.error({ error }, 'Error handling /status command');
+        await ctx.reply('Error fetching status.');
+      }
+    });
+
+    // /balance command
+    this.bot.command('balance', async (ctx) => {
+      if (!this.handlers) {
+        await ctx.reply('Bot not fully initialized yet.');
+        return;
+      }
+
+      try {
+        const balance = await this.handlers.onBalance();
+
+        const message = `
+<b>💵 Account Balance</b>
+
+<b>Available:</b> $${balance.available.toFixed(2)}
+<b>Total:</b> $${balance.total.toFixed(2)}
+<b>Unrealized P&L:</b> $${balance.unrealizedPnl.toFixed(2)}
+        `.trim();
+
+        await ctx.reply(message, { parse_mode: 'HTML' });
+      } catch (error) {
+        logger.error({ error }, 'Error handling /balance command');
+        await ctx.reply('Error fetching balance.');
+      }
+    });
+
+    // /positions command (alias for status)
+    this.bot.command('positions', async (ctx) => {
+      if (!this.handlers) {
+        await ctx.reply('Bot not fully initialized yet.');
+        return;
+      }
+
+      try {
+        const stats = await this.handlers.onStatus();
+
+        if (stats.openPositions === 0) {
+          await ctx.reply('No open positions.');
+          return;
+        }
+
+        const message = `
+<b>📈 Open Positions</b>
+
+<b>Count:</b> ${stats.openPositions}
+
+<i>Use /status for full details</i>
+        `.trim();
+
+        await ctx.reply(message, { parse_mode: 'HTML' });
+      } catch (error) {
+        logger.error({ error }, 'Error handling /positions command');
+        await ctx.reply('Error fetching positions.');
+      }
+    });
+
+    logger.debug('Bot commands registered');
   }
 
   /**

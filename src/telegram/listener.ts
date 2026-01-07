@@ -143,12 +143,12 @@ export class TelegramListener {
       throw error;
     }
 
-    // Add message handler
+    // Add message handler - use the channel ID, not the entity object
     this.client.addEventHandler(
       async (event: NewMessageEvent) => {
         await this.handleNewMessage(event);
       },
-      new NewMessage({ chats: [channelEntity] })
+      new NewMessage({ chats: [this.channelId] })
     );
 
     logger.info({ channelId: this.channelId }, 'Started listening for messages');

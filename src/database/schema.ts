@@ -44,11 +44,11 @@ export const positions = pgTable(
     realizedPnl: real('realized_pnl'),
     notes: text('notes'),
   },
-  (table) => ({
-    statusIdx: index('positions_status_idx').on(table.status),
-    symbolIdx: index('positions_symbol_idx').on(table.symbol),
-    createdAtIdx: index('positions_created_at_idx').on(table.createdAt),
-  })
+  (table) => [
+    index('positions_status_idx').on(table.status),
+    index('positions_symbol_idx').on(table.symbol),
+    index('positions_created_at_idx').on(table.createdAt),
+  ]
 );
 
 // Messages table (for logging/debugging)
@@ -62,9 +62,9 @@ export const messages = pgTable(
     processedAt: timestamp('processed_at', { withTimezone: true }).defaultNow(),
     actionTaken: text('action_taken'),
   },
-  (table) => ({
-    typeIdx: index('messages_type_idx').on(table.messageType),
-  })
+  (table) => [
+    index('messages_type_idx').on(table.messageType),
+  ]
 );
 
 // Trades table
@@ -84,9 +84,9 @@ export const trades = pgTable(
     executedAt: timestamp('executed_at', { withTimezone: true }).notNull(),
     fees: real('fees'),
   },
-  (table) => ({
-    positionIdx: index('trades_position_idx').on(table.positionId),
-  })
+  (table) => [
+    index('trades_position_idx').on(table.positionId),
+  ]
 );
 
 // Daily stats table

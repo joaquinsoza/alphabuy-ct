@@ -12,33 +12,34 @@
     "get-chat-id": "tsx src/scripts/get-chat-id.ts",
     "export": "tsx src/scripts/export-messages.ts",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "tsx src/database/migrate.ts",
+    "db:migrate": "drizzle-kit migrate",
+    "db:push": "drizzle-kit push",
     "db:studio": "drizzle-kit studio",
     "test": "vitest",
     "lint": "eslint src --ext .ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "telegram": "^2.22.2",
-    "grammy": "^1.21.1",
-    "ccxt": "^4.2.54",
-    "drizzle-orm": "^0.29.3",
-    "postgres": "^3.4.3",
-    "dotenv": "^16.4.1",
-    "zod": "^3.22.4",
-    "pino": "^8.18.0",
-    "pino-pretty": "^10.3.1",
-    "date-fns": "^3.3.1"
+    "telegram": "^2.26.22",
+    "grammy": "^1.39.2",
+    "ccxt": "^4.5.31",
+    "drizzle-orm": "^0.45.1",
+    "postgres": "^3.4.8",
+    "dotenv": "^16.6.1",
+    "zod": "^3.25.76",
+    "pino": "^9.7.0",
+    "pino-pretty": "^13.1.3",
+    "date-fns": "^4.1.0"
   },
   "devDependencies": {
-    "@types/node": "^20.11.16",
-    "drizzle-kit": "^0.20.13",
-    "typescript": "^5.3.3",
-    "tsx": "^4.7.0",
-    "vitest": "^1.2.2",
-    "eslint": "^8.56.0",
-    "@typescript-eslint/eslint-plugin": "^6.21.0",
-    "@typescript-eslint/parser": "^6.21.0"
+    "@types/node": "^22.15.29",
+    "drizzle-kit": "^0.31.8",
+    "typescript": "^5.9.3",
+    "tsx": "^4.21.0",
+    "vitest": "^3.2.4",
+    "eslint": "^9.28.0",
+    "@typescript-eslint/eslint-plugin": "^8.33.1",
+    "@typescript-eslint/parser": "^8.33.1"
   },
   "engines": {
     "node": ">=18.0.0"
