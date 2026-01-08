@@ -1,6 +1,6 @@
 import { createLogger } from '../core/logger.js';
 import { getPositionRepository, type PositionRepository } from '../database/repositories/position-repository.js';
-import type { IExchange } from '../exchange/interface.js';
+import type { BinanceExchange } from '../exchange/binance/client.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
 import type { RiskConfig } from '../core/types.js';
 
@@ -18,7 +18,7 @@ const POLL_INTERVAL_MS = 5000; // 5 seconds
  * - Updates position status in database
  */
 export class OrderMonitor {
-  private exchange: IExchange;
+  private exchange: BinanceExchange;
   private notifier: TelegramNotifier;
   private repository: PositionRepository;
   private riskConfig: RiskConfig;
@@ -26,7 +26,7 @@ export class OrderMonitor {
   private pollInterval: NodeJS.Timeout | null = null;
 
   constructor(
-    exchange: IExchange,
+    exchange: BinanceExchange,
     notifier: TelegramNotifier,
     riskConfig: RiskConfig
   ) {
@@ -302,7 +302,7 @@ export class OrderMonitor {
  * Create order monitor instance
  */
 export function createOrderMonitor(
-  exchange: IExchange,
+  exchange: BinanceExchange,
   notifier: TelegramNotifier,
   riskConfig: RiskConfig
 ): OrderMonitor {

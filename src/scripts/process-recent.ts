@@ -20,7 +20,7 @@ import * as fs from 'fs';
 import { parseMessage } from '../parser/signal-parser.js';
 import { loadConfig } from '../core/config.js';
 import { initDatabase, closeDatabase } from '../database/client.js';
-import { createExchange } from '../exchange/factory.js';
+import { createBinanceExchange } from '../exchange/binance/client.js';
 import { createRiskCalculator } from '../risk/calculator.js';
 import { createTelegramNotifier } from '../telegram/notifier.js';
 import { createPositionManager } from '../position/manager.js';
@@ -134,7 +134,7 @@ async function main(): Promise<void> {
     const appConfig = loadConfig();
     initDatabase(appConfig.database.url);
 
-    const exchange = createExchange(appConfig.exchange.name, appConfig.exchange.credentials);
+    const exchange = createBinanceExchange(appConfig.exchange.credentials);
     await exchange.connect();
 
     const balance = await exchange.getBalance();

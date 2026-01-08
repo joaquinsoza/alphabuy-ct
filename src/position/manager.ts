@@ -1,7 +1,7 @@
 import { createLogger } from '../core/logger.js';
 import { mapInstrumentToSymbol } from '../parser/signal-parser.js';
 import { getPositionRepository, type PositionRepository } from '../database/repositories/position-repository.js';
-import type { IExchange } from '../exchange/interface.js';
+import type { BinanceExchange } from '../exchange/binance/client.js';
 import type { RiskCalculator } from '../risk/calculator.js';
 import type { TelegramNotifier } from '../telegram/notifier.js';
 import type {
@@ -25,14 +25,14 @@ const logger = createLogger('position-manager');
  * - Track position state
  */
 export class PositionManager {
-  private exchange: IExchange;
+  private exchange: BinanceExchange;
   private riskCalculator: RiskCalculator;
   private notifier: TelegramNotifier;
   private repository: PositionRepository;
   private riskConfig: RiskConfig;
 
   constructor(
-    exchange: IExchange,
+    exchange: BinanceExchange,
     riskCalculator: RiskCalculator,
     notifier: TelegramNotifier,
     riskConfig: RiskConfig
@@ -470,6 +470,7 @@ export class PositionManager {
 
         // Update SL on exchange
         const oldSl = position.currentStopLoss;
+        console.log("🚀 | handleStopLossUpdate | oldSl:", oldSl)
         const success = await this.exchange.updateStopLoss(symbol, update.newStopLoss);
 
         if (success) {
@@ -608,6 +609,7 @@ export class PositionManager {
 
     // Get all positions from exchange
     const exchangePositions = await this.exchange.getPositions();
+    console.log("🚀 | syncWithExchange | exchangePositions:", exchangePositions)
     logger.info({
       count: exchangePositions.length,
       positions: exchangePositions.map(p => ({
@@ -885,7 +887,7 @@ export class PositionManager {
  * Create position manager instance
  */
 export function createPositionManager(
-  exchange: IExchange,
+  exchange: BinanceExchange,
   riskCalculator: RiskCalculator,
   notifier: TelegramNotifier,
   riskConfig: RiskConfig
