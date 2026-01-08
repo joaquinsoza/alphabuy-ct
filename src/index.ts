@@ -11,6 +11,8 @@ import { createOrderHandler } from './trading/order-handler.js';
 import { createFillHandler } from './trading/fill-handler.js';
 import { parseMessage } from './parser/signal-parser.js';
 import { getPositionRepository } from './database/repositories/position-repository.js';
+import { createTelegramListener } from './telegram/listener.js';
+import { ParsedMessage } from './core/types.js';
 // import type { ParsedMessage } from './core/types.js';
 
 const logger = createLogger('main');
@@ -178,52 +180,52 @@ async function main(): Promise<void> {
   logger.info('Position tracker started');
 
   // TODO: Uncomment when ready for live trading
-  // // Initialize Telegram listener
-  // const listener = createTelegramListener({
-  //   apiId: config.telegram.apiId,
-  //   apiHash: config.telegram.apiHash,
-  //   phone: config.telegram.phone,
-  //   channelId: config.telegram.channelId,
-  // });
+  // Initialize Telegram listener
+  const listener = createTelegramListener({
+    apiId: config.telegram.apiId,
+    apiHash: config.telegram.apiHash,
+    phone: config.telegram.phone,
+    channelId: config.telegram.channelId,
+  });
 
-  // // Set up message handler
-  // listener.onMessage(async (message: ParsedMessage) => {
-  //   try {
-  //     switch (message.type) {
-  //       case 'order':
-  //         await orderHandler.handleTradingSignal(message);
-  //         break;
-  //       case 'sl_update':
-  //         await orderHandler.handleStopLossUpdate(message);
-  //         break;
-  //       case 'close':
-  //         await orderHandler.handlePositionClose(message);
-  //         break;
-  //       case 'pending_summary':
-  //         await orderHandler.handlePendingOrdersSummary(message);
-  //         break;
-  //       case 'unknown':
-  //         logger.debug({ raw: message.rawMessage.substring(0, 100) }, 'Unknown message type');
-  //         break;
-  //     }
-  //   } catch (error) {
-  //     logger.error({ error, message }, 'Error processing message');
-  //     await notifier.error('Processing Error', error instanceof Error ? error.message : String(error));
-  //   }
-  // });
+  // Set up message handler
+  listener.onMessage(async (message: ParsedMessage) => {
+    try {
+      switch (message.type) {
+        case 'order':
+          await orderHandler.handleTradingSignal(message);
+          break;
+        case 'sl_update':
+          await orderHandler.handleStopLossUpdate(message);
+          break;
+        case 'close':
+          await orderHandler.handlePositionClose(message);
+          break;
+        case 'pending_summary':
+          await orderHandler.handlePendingOrdersSummary(message);
+          break;
+        case 'unknown':
+          logger.debug({ raw: message.rawMessage.substring(0, 100) }, 'Unknown message type');
+          break;
+      }
+    } catch (error) {
+      logger.error({ error, message }, 'Error processing message');
+      await notifier.error('Processing Error', error instanceof Error ? error.message : String(error));
+    }
+  });
 
-  // // Connect to Telegram
-  // try {
-  //   await listener.connect();
-  //   await listener.startListening();
-  //   logger.info('Telegram listener started');
-  // } catch (error) {
-  //   logger.error({ error }, 'Failed to start Telegram listener');
-  //   process.exit(1);
-  // }
+  // Connect to Telegram
+  try {
+    await listener.connect();
+    await listener.startListening();
+    logger.info('Telegram listener started');
+  } catch (error) {
+    logger.error({ error }, 'Failed to start Telegram listener');
+    process.exit(1);
+  }
 
-  // // Send startup notification
-  // await notifier.botStarted();
+  // Send startup notification
+  await notifier.botStarted();
 
   // Handle graceful shutdown
   const shutdown = async (signal: string): Promise<void> => {
