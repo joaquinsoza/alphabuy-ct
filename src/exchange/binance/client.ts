@@ -239,8 +239,28 @@ export class BinanceExchange {
     // ETH: qty=3 decimals, price=2 decimals | BTC: qty=3 decimals, price=1 decimal
     const qtyPrecision = apiSymbol.startsWith('BTC') ? 3 : 3;
     const pricePrecision = apiSymbol.startsWith('BTC') ? 1 : 2;
-    const roundedQty = Math.floor(quantity * 10 ** qtyPrecision) / 10 ** qtyPrecision;
     const roundedPrice = price ? Math.round(price * 10 ** pricePrecision) / 10 ** pricePrecision : undefined;
+
+    // Binance minimum notional is 100 USDT for futures
+    const MIN_NOTIONAL = 100;
+    const effectivePrice = roundedPrice || price || 0;
+
+    // Calculate rounded quantity, ensuring it meets minimum notional
+    let roundedQty = Math.floor(quantity * 10 ** qtyPrecision) / 10 ** qtyPrecision;
+    const notional = roundedQty * effectivePrice;
+
+    if (notional < MIN_NOTIONAL && effectivePrice > 0) {
+      // Increase quantity to meet minimum notional
+      const minQty = Math.ceil((MIN_NOTIONAL / effectivePrice) * 10 ** qtyPrecision) / 10 ** qtyPrecision;
+      logger.warn({
+        symbol,
+        originalQty: roundedQty,
+        minQty,
+        notional,
+        minNotional: MIN_NOTIONAL,
+      }, 'Quantity below minimum notional, adjusting to minimum');
+      roundedQty = minQty;
+    }
 
     // Build order params
     const params: Record<string, string | number | boolean> = {
@@ -409,6 +429,9 @@ export class BinanceExchange {
       const apiSymbol = this.toApiSymbol(symbol);
       const closeSide = position.side === 'long' ? 'SELL' : 'BUY';
 
+      // Cancel existing SL algo order if present
+      await this.cancelExistingAlgoOrder(apiSymbol, 'STOP_MARKET', closeSide);
+
       // Round stop price to proper precision
       const pricePrecision = apiSymbol.startsWith('BTC') ? 1 : 2;
       const roundedStopPrice = Math.round(stopPrice * 10 ** pricePrecision) / 10 ** pricePrecision;
@@ -447,6 +470,9 @@ export class BinanceExchange {
       const apiSymbol = this.toApiSymbol(symbol);
       const closeSide = position.side === 'long' ? 'SELL' : 'BUY';
 
+      // Cancel existing TP algo order if present
+      await this.cancelExistingAlgoOrder(apiSymbol, 'TAKE_PROFIT_MARKET', closeSide);
+
       // Round prices to proper precision
       const pricePrecision = apiSymbol.startsWith('BTC') ? 1 : 2;
       const roundedTpPrice = Math.round(takeProfitPrice * 10 ** pricePrecision) / 10 ** pricePrecision;
@@ -471,6 +497,51 @@ export class BinanceExchange {
     } catch (error) {
       logger.error({ symbol, takeProfitPrice, error }, 'Failed to place take profit order');
       return false;
+    }
+  }
+
+  /**
+   * Cancel existing algo order of a specific type for a symbol
+   */
+  private async cancelExistingAlgoOrder(
+    apiSymbol: string,
+    orderType: 'STOP_MARKET' | 'TAKE_PROFIT_MARKET',
+    side: 'BUY' | 'SELL'
+  ): Promise<void> {
+    try {
+      // Query open algo orders for this symbol
+      const algoOrders = await this.request<Array<{
+        algoId: number;
+        symbol: string;
+        side: string;
+        orderType: string;
+        algoStatus: string;
+      }>>('GET', '/fapi/v1/openAlgoOrders', { symbol: apiSymbol });
+
+      // Find matching order (same symbol, side, and type)
+      const existingOrder = algoOrders.find(
+        (o) => o.orderType === orderType && o.side === side && o.algoStatus === 'NEW'
+      );
+
+      if (existingOrder) {
+        logger.info({
+          symbol: apiSymbol,
+          algoId: existingOrder.algoId,
+          orderType,
+        }, 'Canceling existing algo order');
+
+        await this.request('DELETE', '/fapi/v1/algoOrder', {
+          algoId: existingOrder.algoId,
+        });
+
+        logger.info({
+          symbol: apiSymbol,
+          algoId: existingOrder.algoId,
+        }, 'Existing algo order canceled');
+      }
+    } catch (error) {
+      // Log but don't fail - we'll try to place the new order anyway
+      logger.warn({ apiSymbol, orderType, error }, 'Failed to cancel existing algo order');
     }
   }
 
