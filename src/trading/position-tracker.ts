@@ -269,6 +269,7 @@ export class PositionTracker {
 
   /**
    * Update stop loss on exchange
+   * Note: placeStopLossOrder handles canceling existing algo orders automatically
    */
   private async updateStopLoss(
     symbol: string,
@@ -276,20 +277,7 @@ export class PositionTracker {
     position: Position
   ): Promise<boolean> {
     try {
-      // Cancel existing SL order first
-      const openOrders = await this.exchange.getOpenOrders(symbol);
-      const positionOrderSide = position.side === 'long' ? 'buy' : 'sell';
-      for (const order of openOrders) {
-        // Check if it's a stop order by looking at the type
-        // SL/TP orders are opposite side to position entry
-        if (order.type === 'market' && order.side !== positionOrderSide) {
-          // This is likely a SL/TP order - cancel it
-          // Note: We need to implement cancelOrder in the client
-          logger.debug({ orderId: order.orderId }, 'Would cancel existing SL');
-        }
-      }
-
-      // Place new SL
+      // Place new SL (automatically cancels existing algo SL order if present)
       const success = await this.exchange.placeStopLossOrder(symbol, newSL);
 
       if (success) {
