@@ -32,6 +32,8 @@ function cleanMessage(text: string): string {
     .replace(/[\u{1F300}-\u{1F9FF}]/gu, '')  // Remove emojis
     .replace(/[\u{2600}-\u{26FF}]/gu, '')    // Remove misc symbols
     .replace(/[\u{2700}-\u{27BF}]/gu, '')    // Remove dingbats
+    .replace(/[\u{2300}-\u{23FF}]/gu, '')    // Remove misc technical (⏱️, etc.)
+    .replace(/[\u{FE00}-\u{FE0F}]/gu, '')    // Remove variation selectors
     .replace(/\s+/g, ' ')                    // Normalize whitespace
     .trim();
 }
