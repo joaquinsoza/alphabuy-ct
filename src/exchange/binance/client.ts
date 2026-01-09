@@ -369,16 +369,13 @@ export class BinanceExchange {
 
     logger.debug({ count: activePositions.length }, 'Fetched positions');
 
-    // For each position, get its open orders to find SL/TP
+    // For each position, get its SL/TP from algo orders
     const results: Position[] = [];
     for (const pos of activePositions) {
       const symbol = this.toUnifiedSymbol(pos.symbol);
-      const orders = await this.fetchOpenOrdersInternal(symbol);
+      const { stopLoss, takeProfit } = await this.getAlgoOrderPrices(pos.symbol);
 
-      const slOrder = orders.find((o) => o.rawType === 'STOP_MARKET');
-      const tpOrder = orders.find((o) => o.rawType === 'TAKE_PROFIT_MARKET');
-
-      results.push(this.mapPosition(pos, slOrder?.price, tpOrder?.price));
+      results.push(this.mapPosition(pos, stopLoss, takeProfit));
     }
 
     return results;
@@ -395,11 +392,36 @@ export class BinanceExchange {
     const position = positions.find((p) => parseFloat(p.positionAmt) !== 0);
     if (!position) return null;
 
-    const orders = await this.fetchOpenOrdersInternal(symbol);
-    const slOrder = orders.find((o) => o.rawType === 'STOP_MARKET');
-    const tpOrder = orders.find((o) => o.rawType === 'TAKE_PROFIT_MARKET');
+    const { stopLoss, takeProfit } = await this.getAlgoOrderPrices(apiSymbol);
 
-    return this.mapPosition(position, slOrder?.price, tpOrder?.price);
+    return this.mapPosition(position, stopLoss, takeProfit);
+  }
+
+  /**
+   * Get SL/TP prices from algo orders for a symbol
+   */
+  private async getAlgoOrderPrices(apiSymbol: string): Promise<{ stopLoss?: number; takeProfit?: number }> {
+    try {
+      const algoOrders = await this.request<Array<{
+        algoId: number;
+        symbol: string;
+        side: string;
+        orderType: string;
+        triggerPrice: string;
+        algoStatus: string;
+      }>>('GET', '/fapi/v1/openAlgoOrders', { symbol: apiSymbol });
+
+      const slOrder = algoOrders.find((o) => o.orderType === 'STOP_MARKET' && o.algoStatus === 'NEW');
+      const tpOrder = algoOrders.find((o) => o.orderType === 'TAKE_PROFIT_MARKET' && o.algoStatus === 'NEW');
+
+      return {
+        stopLoss: slOrder ? parseFloat(slOrder.triggerPrice) : undefined,
+        takeProfit: tpOrder ? parseFloat(tpOrder.triggerPrice) : undefined,
+      };
+    } catch (error) {
+      logger.warn({ apiSymbol, error }, 'Failed to fetch algo orders for position');
+      return {};
+    }
   }
 
   // ============================================================================
