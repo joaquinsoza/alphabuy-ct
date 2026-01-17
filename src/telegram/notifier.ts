@@ -29,6 +29,17 @@ export interface BotCommandHandlers {
     total: number;
     unrealizedPnl: number;
   }>;
+  onStats: () => Promise<{
+    totalTrades: number;
+    winningTrades: number;
+    losingTrades: number;
+    winRate: number;
+    totalPnl: number;
+    avgPnlPerTrade: number;
+    bestTrade: number;
+    worstTrade: number;
+    firstTradeDate: Date | null;
+  }>;
   onTest?: (rawMessage: string) => Promise<{ success: boolean; message: string }>;
 }
 
@@ -100,6 +111,7 @@ export class TelegramNotifier {
 <b>🤖 AlphaBuy Bot Commands</b>
 
 /status - Show today's trading stats
+/stats - Show all-time performance (since inception)
 /balance - Show account balance
 /positions - Show open positions
 /test "signal" - Test a signal (executes real orders!)
@@ -140,6 +152,56 @@ ${pnlEmoji} <b>P&L Today:</b> ${pnlText}
       } catch (error) {
         logger.error({ error }, 'Error handling /status command');
         await ctx.reply('Error fetching status.');
+      }
+    });
+
+    // /stats command - All-time performance
+    this.bot.command('stats', async (ctx) => {
+      if (!this.handlers) {
+        await ctx.reply('Bot not fully initialized yet.');
+        return;
+      }
+
+      try {
+        const stats = await this.handlers.onStats();
+
+        const pnlEmoji = stats.totalPnl >= 0 ? '💰' : '📉';
+        const pnlText = stats.totalPnl >= 0
+          ? `+$${stats.totalPnl.toFixed(2)}`
+          : `-$${Math.abs(stats.totalPnl).toFixed(2)}`;
+
+        const avgText = stats.avgPnlPerTrade >= 0
+          ? `+$${stats.avgPnlPerTrade.toFixed(2)}`
+          : `-$${Math.abs(stats.avgPnlPerTrade).toFixed(2)}`;
+
+        const bestText = `+$${stats.bestTrade.toFixed(2)}`;
+        const worstText = stats.worstTrade >= 0
+          ? `+$${stats.worstTrade.toFixed(2)}`
+          : `-$${Math.abs(stats.worstTrade).toFixed(2)}`;
+
+        const sinceDate = stats.firstTradeDate
+          ? stats.firstTradeDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+          : 'N/A';
+
+        const message = `
+<b>📈 All-Time Performance</b>
+<i>Since ${sinceDate}</i>
+
+<b>Total Trades:</b> ${stats.totalTrades}
+<b>Wins:</b> ${stats.winningTrades} | <b>Losses:</b> ${stats.losingTrades}
+<b>Win Rate:</b> ${stats.winRate.toFixed(1)}%
+
+${pnlEmoji} <b>Total P&L:</b> ${pnlText}
+<b>Avg per Trade:</b> ${avgText}
+
+<b>Best Trade:</b> ${bestText}
+<b>Worst Trade:</b> ${worstText}
+        `.trim();
+
+        await ctx.reply(message, { parse_mode: 'HTML' });
+      } catch (error) {
+        logger.error({ error }, 'Error handling /stats command');
+        await ctx.reply('Error fetching stats.');
       }
     });
 

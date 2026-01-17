@@ -1,10 +1,33 @@
-import { eq, and, inArray, sql, gte } from 'drizzle-orm';
+import { eq, and, inArray, sql, gte, desc, asc, isNotNull } from 'drizzle-orm';
 import { getDatabase } from '../client.js';
 import { positions, type Position, type NewPosition } from '../schema.js';
 import { createLogger } from '../../core/logger.js';
 import type { TrackedPosition, InternalPositionStatus, LotSize, OrderSide } from '../../core/types.js';
 
 const logger = createLogger('position-repo');
+
+// Stats types
+export interface AllTimeStats {
+  totalTrades: number;
+  winningTrades: number;
+  losingTrades: number;
+  winRate: number;
+  totalPnl: number;
+  avgPnlPerTrade: number;
+  bestTrade: number;
+  worstTrade: number;
+  totalVolume: number;
+  firstTradeDate: Date | null;
+}
+
+export interface DailyPnl {
+  date: string;
+  trades: number;
+  wins: number;
+  losses: number;
+  pnl: number;
+  cumulative: number;
+}
 
 /**
  * Position Repository
@@ -205,6 +228,121 @@ export class PositionRepository {
     const db = getDatabase();
     await db.delete(positions).where(eq(positions.id, id));
     return true;
+  }
+
+  /**
+   * Get all-time statistics across all closed positions
+   */
+  async getAllTimeStats(): Promise<AllTimeStats> {
+    const db = getDatabase();
+
+    const closedPositions = await db
+      .select()
+      .from(positions)
+      .where(eq(positions.status, 'closed'))
+      .orderBy(asc(positions.closedAt));
+
+    const totalTrades = closedPositions.length;
+    const winningTrades = closedPositions.filter((p) => (p.realizedPnl ?? 0) > 0).length;
+    const losingTrades = closedPositions.filter((p) => (p.realizedPnl ?? 0) < 0).length;
+    const totalPnl = closedPositions.reduce((sum, p) => sum + (p.realizedPnl ?? 0), 0);
+
+    const pnls = closedPositions.map((p) => p.realizedPnl ?? 0);
+    const bestTrade = pnls.length > 0 ? Math.max(...pnls) : 0;
+    const worstTrade = pnls.length > 0 ? Math.min(...pnls) : 0;
+
+    const totalVolume = closedPositions.reduce((sum, p) => {
+      return sum + (p.entryPrice * p.quantity);
+    }, 0);
+
+    const firstTradeDate = closedPositions.length > 0 ? closedPositions[0]?.closedAt ?? null : null;
+
+    return {
+      totalTrades,
+      winningTrades,
+      losingTrades,
+      winRate: totalTrades > 0 ? (winningTrades / totalTrades) * 100 : 0,
+      totalPnl,
+      avgPnlPerTrade: totalTrades > 0 ? totalPnl / totalTrades : 0,
+      bestTrade,
+      worstTrade,
+      totalVolume,
+      firstTradeDate,
+    };
+  }
+
+  /**
+   * Get daily PnL history with cumulative totals
+   */
+  async getDailyPnlHistory(): Promise<DailyPnl[]> {
+    const db = getDatabase();
+
+    const closedPositions = await db
+      .select()
+      .from(positions)
+      .where(and(
+        eq(positions.status, 'closed'),
+        isNotNull(positions.closedAt)
+      ))
+      .orderBy(asc(positions.closedAt));
+
+    // Group by date
+    const dailyMap = new Map<string, { trades: number; wins: number; losses: number; pnl: number }>();
+
+    for (const pos of closedPositions) {
+      if (!pos.closedAt) continue;
+
+      const datePart = pos.closedAt.toISOString().split('T')[0];
+      if (!datePart) continue;
+
+      const dateKey = datePart;
+      const existing = dailyMap.get(dateKey) ?? { trades: 0, wins: 0, losses: 0, pnl: 0 };
+
+      existing.trades++;
+      existing.pnl += pos.realizedPnl ?? 0;
+      if ((pos.realizedPnl ?? 0) > 0) {
+        existing.wins++;
+      } else if ((pos.realizedPnl ?? 0) < 0) {
+        existing.losses++;
+      }
+
+      dailyMap.set(dateKey, existing);
+    }
+
+    // Convert to array with cumulative
+    const result: DailyPnl[] = [];
+    let cumulative = 0;
+
+    const sortedDates = Array.from(dailyMap.keys()).sort();
+    for (const date of sortedDates) {
+      const day = dailyMap.get(date)!;
+      cumulative += day.pnl;
+
+      result.push({
+        date,
+        trades: day.trades,
+        wins: day.wins,
+        losses: day.losses,
+        pnl: day.pnl,
+        cumulative,
+      });
+    }
+
+    return result;
+  }
+
+  /**
+   * Get recent closed trades
+   */
+  async getRecentTrades(limit = 50): Promise<TrackedPosition[]> {
+    const db = getDatabase();
+    const results = await db
+      .select()
+      .from(positions)
+      .where(eq(positions.status, 'closed'))
+      .orderBy(desc(positions.closedAt))
+      .limit(limit);
+    return results.map((r) => this.mapToTrackedPosition(r));
   }
 
   /**

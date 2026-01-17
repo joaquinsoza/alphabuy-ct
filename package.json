@@ -9,6 +9,8 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "dev": "tsx watch src/index.ts",
+    "dashboard": "cd dashboard && pnpm dev",
+    "dashboard:build": "cd dashboard && pnpm build",
     "get-chat-id": "tsx src/scripts/get-chat-id.ts",
     "test-signals": "tsx src/scripts/test-signals.ts",
     "export": "tsx src/scripts/export-messages.ts",

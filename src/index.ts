@@ -133,6 +133,20 @@ async function main(): Promise<void> {
         unrealizedPnl: balance.unrealizedPnl,
       };
     },
+    onStats: async () => {
+      const stats = await repository.getAllTimeStats();
+      return {
+        totalTrades: stats.totalTrades,
+        winningTrades: stats.winningTrades,
+        losingTrades: stats.losingTrades,
+        winRate: stats.winRate,
+        totalPnl: stats.totalPnl,
+        avgPnlPerTrade: stats.avgPnlPerTrade,
+        bestTrade: stats.bestTrade,
+        worstTrade: stats.worstTrade,
+        firstTradeDate: stats.firstTradeDate,
+      };
+    },
     onTest: async (rawMessage: string) => {
       // Parse the message exactly like it came from VIP channel
       const parsed = parseMessage(rawMessage, new Date(), -1);
